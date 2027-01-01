@@ -1,0 +1,6 @@
+{
+  "name": "Google AI Edge Gallery",
+  "description": "Interactive showcase and playground for on-device and edge AI tasks including AI Chat with Thinking Mode, Ask Image, Audio Scribe, Prompt Lab, Agent Skills, Mobile Actions, and Instant Media Search.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
