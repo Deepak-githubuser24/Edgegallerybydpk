@@ -1,12 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { STARTER_MATHS_PACK } from "../data/mathsPack";
 import { STARTER_SCIENCE_PACK } from "../data/sciencePack";
 import {
   analyzeQuizPerformance,
   buildAdaptiveQuiz,
   buildDailyReviewQueue,
+  buildPlacementDiagnosticQuiz,
+  buildShareableProgressReport,
   computeOverallQuizAccuracy,
   computeStreakDays,
+  countTodayReviews,
   createInitialProgressStore,
   createProgressBackupJson,
   exportFlashcardsToAnkiCsv,
@@ -16,6 +20,7 @@ import {
   matchFlashcardCommand,
   matchLessonCommand,
   matchQuizOptionCommand,
+  mergeAllCurriculumPacks,
   parseProgressBackupJson,
   previewFsrsIntervals,
   scheduleFsrsCard,
@@ -200,11 +205,99 @@ test("Tanglish display helper, quiz analytics, streak, Anki CSV, and backup roun
 
   const store = createInitialProgressStore("tanglish");
   store.reviewLog = log;
+  store.dailyGoal = 20;
+  store.speechRate = 0.75;
   const parsed = parseProgressBackupJson(createProgressBackupJson(store));
   assert.equal(parsed.ok, true);
   if (parsed.ok) {
     assert.equal(parsed.store.language, "tanglish");
     assert.equal(parsed.store.reviewLog.length, 2);
+    assert.equal(parsed.store.dailyGoal, 20);
+    assert.equal(parsed.store.speechRate, 0.75);
   }
   assert.equal(parseProgressBackupJson("{bad json").ok, false);
+});
+
+test("STARTER_MATHS_PACK passes validation with bilingual misconception hints on every wrong option", () => {
+  const res = validateCurriculumPack(STARTER_MATHS_PACK);
+  assert.equal(res.ok, true);
+  assert.equal(STARTER_MATHS_PACK.subject, "Maths");
+  assert.equal(STARTER_MATHS_PACK.chapters.length, 3);
+  const conceptIds = new Set(STARTER_MATHS_PACK.chapters.flatMap((c) => c.concepts.map((x) => x.id)));
+  assert.equal(conceptIds.size, 9);
+  assert.equal(STARTER_MATHS_PACK.flashcards.length, 18);
+  assert.equal(STARTER_MATHS_PACK.questions.length, 18);
+
+  for (const q of STARTER_MATHS_PACK.questions) {
+    assert.ok(q.question.en && q.question.ta);
+    q.options.forEach((opt, idx) => {
+      if (idx !== q.correctIndex) {
+        assert.ok(opt.misconceptionHint?.en, `Missing EN hint on ${q.id} opt ${idx}`);
+        assert.ok(opt.misconceptionHint?.ta, `Missing TA hint on ${q.id} opt ${idx}`);
+      }
+    });
+  }
+});
+
+test("Phase 2 Maths Tanglish aliases, multi-pack merge, daily goal count, diagnostic quiz, and shareable report work cleanly", () => {
+  // Maths Tanglish spoken synonyms
+  const mathOpts = [
+    "Perimeter சுற்றளவு",
+    "Area பரப்பளவு",
+    "Profit லாபம்",
+    "Fraction பின்னம்",
+  ];
+  assert.deepEqual(matchQuizOptionCommand("sutralavu", mathOpts), { kind: "option", index: 0 });
+  assert.deepEqual(matchQuizOptionCommand("parappalavu", mathOpts), { kind: "option", index: 1 });
+  assert.deepEqual(matchQuizOptionCommand("laabam", mathOpts), { kind: "option", index: 2 });
+  assert.deepEqual(matchQuizOptionCommand("pinam", mathOpts), { kind: "option", index: 3 });
+
+  // Multi-pack merge preserves both subjects and chapter mapping
+  const merged = mergeAllCurriculumPacks([STARTER_SCIENCE_PACK, STARTER_MATHS_PACK], []);
+  assert.deepEqual(merged.subjects, ["Science", "Maths"]);
+  assert.equal(merged.chapters.length, 7);
+  assert.equal(merged.chapterSubjects["maths-perimeter-area"], "Maths");
+  assert.equal(merged.chapterSubjects[STARTER_SCIENCE_PACK.chapters[0].id], "Science");
+
+  // Placement diagnostic spreads 1 question per chapter (capped at 4)
+  const diag = buildPlacementDiagnosticQuiz(merged.chapters, merged.questions, 4);
+  assert.equal(diag.length, 4);
+  assert.equal(new Set(diag.map((q) => q.chapterId)).size, 4);
+  assert.ok(diag.every((q) => q.difficulty <= 2));
+
+  // countTodayReviews ignores yesterday's entries
+  const log = [
+    { id: "t1", kind: "quiz" as const, itemId: "q1", conceptId: "c1", chapterId: "ch1", correct: true, timestamp: NOW },
+    { id: "t2", kind: "flashcard" as const, itemId: "f1", conceptId: "c1", chapterId: "ch1", correct: true, timestamp: NOW - 1000 },
+    { id: "y1", kind: "quiz" as const, itemId: "q2", conceptId: "c1", chapterId: "ch1", correct: false, timestamp: NOW - 86_400_000 },
+  ];
+  assert.equal(countTodayReviews(log, NOW), 2);
+
+  // Shareable report formats cleanly in Tanglish/EN and Tamil
+  const weakId = merged.concepts[0].id;
+  const enReport = buildShareableProgressReport({
+    language: "tanglish",
+    concepts: merged.concepts,
+    mastery: {
+      [weakId]: { conceptId: weakId, pKnown: 0.2, attempts: 2, correctCount: 0 },
+    },
+    reviewLog: log,
+    dailyGoal: 10,
+    now: NOW,
+  });
+  assert.ok(enReport.includes("2/10 reviews"));
+  assert.ok(enReport.includes(merged.concepts[0].title.en));
+
+  const taReport = buildShareableProgressReport({
+    language: "ta",
+    concepts: merged.concepts,
+    mastery: {
+      [weakId]: { conceptId: weakId, pKnown: 0.2, attempts: 2, correctCount: 0 },
+    },
+    reviewLog: log,
+    dailyGoal: 10,
+    now: NOW,
+  });
+  assert.ok(taReport.includes("படிப்பு அறிக்கை"));
+  assert.ok(taReport.includes(merged.concepts[0].title.ta));
 });

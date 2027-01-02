@@ -105,6 +105,8 @@ export interface ReviewLogEntry {
 export interface TutorProgressStore {
   version: 1;
   language: TutorDisplayLanguage;
+  dailyGoal?: number;
+  speechRate?: 0.75 | 1.0 | 1.25;
   cards: Record<string, FsrsCardProgress>;
   mastery: Record<string, ConceptMasteryState>;
   reviewLog: ReviewLogEntry[];

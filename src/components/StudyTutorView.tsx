@@ -4,6 +4,7 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  Compass,
   Download,
   FileSpreadsheet,
   Headphones,
@@ -11,12 +12,14 @@ import {
   Lightbulb,
   MessageSquare,
   RotateCcw,
+  Share2,
   Sparkles,
   Upload,
   Volume2,
   XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { STARTER_MATHS_PACK } from "../data/mathsPack";
 import { STARTER_SCIENCE_PACK } from "../data/sciencePack";
 import { useTutorSpeech } from "../hooks/useTutorSpeech";
 import type {
@@ -37,8 +40,11 @@ import {
   analyzeQuizPerformance,
   buildAdaptiveQuiz,
   buildDailyReviewQueue,
+  buildPlacementDiagnosticQuiz,
+  buildShareableProgressReport,
   computeOverallQuizAccuracy,
   computeStreakDays,
+  countTodayReviews,
   createInitialProgressStore,
   createProgressBackupJson,
   exportFlashcardsToAnkiCsv,
@@ -51,7 +57,7 @@ import {
   getSpeechLanguageForTutor,
   isCardDue,
   MASTERY_THRESHOLD,
-  mergeCurriculumPacks,
+  mergeAllCurriculumPacks,
   nudgeMasteryFromFlashcard,
   parseProgressBackupJson,
   previewFsrsIntervals,
@@ -132,6 +138,7 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
 
   const speech = useTutorSpeech();
   const [subView, setSubView] = useState<SubView>("home");
+  const [subjectFilter, setSubjectFilter] = useState<string>("all");
   const [activeChapterId, setActiveChapterId] = useState<string>(
     () => store.lastChapterId || STARTER_SCIENCE_PACK.chapters[0].id,
   );
@@ -151,14 +158,27 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
   const [confirmReset, setConfirmReset] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
+  const dailyGoal = store.dailyGoal ?? 10;
+  const speechRate: 0.75 | 1.0 | 1.25 = store.speechRate ?? 1.0;
+
   useEffect(() => {
     saveStoredJson(TUTOR_STORAGE_KEY, store);
   }, [store]);
 
+  const setSpeechRateFn = speech.setSpeechRate;
+  useEffect(() => {
+    setSpeechRateFn(speechRate);
+  }, [setSpeechRateFn, speechRate]);
+
   const merged = useMemo(
-    () => mergeCurriculumPacks(STARTER_SCIENCE_PACK, store.customPacks),
+    () => mergeAllCurriculumPacks([STARTER_SCIENCE_PACK, STARTER_MATHS_PACK], store.customPacks),
     [store.customPacks],
   );
+
+  const visibleChapters = useMemo(() => {
+    if (subjectFilter === "all") return merged.chapters;
+    return merged.chapters.filter((c) => merged.chapterSubjects[c.id] === subjectFilter);
+  }, [merged.chapterSubjects, merged.chapters, subjectFilter]);
 
   const activeChapter: TutorChapter =
     merged.chapters.find((c) => c.id === activeChapterId) ?? merged.chapters[0];
@@ -182,7 +202,15 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
     ).length;
     const accuracy = computeOverallQuizAccuracy(store.reviewLog);
     const streak = computeStreakDays(store.reviewLog, now);
-    return { dueCount, masteredCount, totalConcepts: merged.concepts.length, accuracy, streak };
+    const todayReviews = countTodayReviews(store.reviewLog, now);
+    return {
+      dueCount,
+      masteredCount,
+      totalConcepts: merged.concepts.length,
+      accuracy,
+      streak,
+      todayReviews,
+    };
   }, [merged.concepts, merged.flashcards, store.cards, store.mastery, store.reviewLog]);
 
   const weakConcepts = useMemo(
@@ -196,6 +224,15 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
 
   const setLanguage = (next: TutorDisplayLanguage) => {
     setStore((prev) => ({ ...prev, language: next }));
+  };
+
+  const setDailyGoal = (goal: number) => {
+    setStore((prev) => ({ ...prev, dailyGoal: goal }));
+  };
+
+  const setVoiceSpeed = (rate: 0.75 | 1.0 | 1.25) => {
+    speech.setSpeechRate(rate);
+    setStore((prev) => ({ ...prev, speechRate: rate }));
   };
 
   const handleOpenChapter = (chapterId: string) => {
@@ -312,6 +349,18 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
     setSubView("quiz");
   };
 
+  const startDiagnosticSession = () => {
+    speech.stopAll();
+    const built = buildPlacementDiagnosticQuiz(merged.chapters, merged.questions, 4);
+    if (built.length === 0) return;
+    setQuizQuestions(built);
+    setQuizIdx(0);
+    setSelectedOption(null);
+    setLastAttempt(null);
+    setQuizResults([]);
+    setSubView("quiz");
+  };
+
   const openVoiceStudy = (mode: VoiceStudyMode, chapterId?: string) => {
     if (chapterId) setActiveChapterId(chapterId);
     setVoiceModalMode(mode);
@@ -353,6 +402,33 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
     });
   };
 
+  const handleShareProgressReport = async () => {
+    const report = buildShareableProgressReport({
+      language,
+      concepts: merged.concepts,
+      mastery: store.mastery,
+      reviewLog: store.reviewLog,
+      dailyGoal,
+    });
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(report);
+        setDataNotice({
+          kind: "ok",
+          text: "Progress report copied — paste directly into WhatsApp or SMS for parents/teachers.",
+        });
+        return;
+      }
+    } catch {
+      // Fallback to text download if clipboard permission is unavailable
+    }
+    downloadTextFile("indic-tutor-progress-report.txt", report, "text/plain;charset=utf-8");
+    setDataNotice({
+      kind: "ok",
+      text: "Progress report saved as a text file ready to share.",
+    });
+  };
+
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -387,6 +463,8 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
   const handleResetTutorData = () => {
     speech.stopAll();
     const fresh = createInitialProgressStore(language);
+    fresh.dailyGoal = dailyGoal;
+    fresh.speechRate = speechRate;
     setStore(fresh);
     setSubView("home");
     setConfirmReset(false);
@@ -480,7 +558,7 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
                         : "Understanding Summary"}
             </h1>
             <p className="text-xs text-[#6B7280] dark:text-[#8B949E]">
-              {STARTER_SCIENCE_PACK.gradeBand} · {STARTER_SCIENCE_PACK.subject} · Offline-first
+              Class 6–8 · {merged.subjects.join(" & ")} · Offline-first
             </p>
           </div>
         </div>
@@ -530,20 +608,20 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
           {/* Primary Action & Metrics Panel */}
           <section className="overflow-hidden rounded-2xl border border-[#E4E7EC] bg-white dark:border-[#242B37] dark:bg-[#141922]">
             <div className="grid items-center gap-5 p-5 sm:p-7 lg:grid-cols-12">
-              <div className="space-y-3 lg:col-span-7">
+              <div className="space-y-3 lg:col-span-8">
                 <p className="text-xs font-medium text-[#1A73E8] dark:text-[#7BB4FF]">
                   {language === "tanglish"
                     ? "Tamil explanation + English exam terms · Speak or tap"
                     : language === "ta"
                       ? "எளிய தமிழ் விளக்கம் · குரல் மற்றும் பயிற்சி"
-                      : "Speak in Tamil, Tanglish, or English · Verified Class 6–8 Science"}
+                      : "Speak in Tamil, Tanglish, or English · Class 6–8 Science & Maths"}
                 </p>
                 <h2 className="font-display text-[clamp(1.45rem,2.4vw,2rem)] leading-tight font-semibold text-[#111827] dark:text-[#F8FAFC]">
                   {language === "en"
                     ? "Learn by speaking, recall with flashcards, close your gaps"
                     : language === "ta"
                       ? "பேசிப் பழகுங்கள், நினைவு அட்டைகளுடன் திருப்பிப் பாருங்கள்"
-                      : "Pesi padikalam — speak naturally in Tanglish, master Science step by step"}
+                      : "Pesi padikalam — speak naturally in Tanglish, master Science & Maths"}
                 </h2>
                 <p className="max-w-2xl text-[14px] leading-relaxed text-[#4B5563] dark:text-[#A3B0C2]">
                   {language === "tanglish"
@@ -553,36 +631,44 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
                       : "Smart FSRS flashcards bring back ideas right before you forget. Adaptive quizzes diagnose misconceptions and update your concept mastery live."}
                 </p>
 
-                <div className="grid grid-cols-2 gap-2.5 pt-1 sm:flex sm:flex-wrap sm:items-center">
+                <div className="grid grid-cols-2 gap-2 pt-1 sm:flex sm:flex-wrap sm:items-center">
                   <button
                     type="button"
                     onClick={() => openVoiceStudy("lesson", activeChapter.id)}
-                    className="col-span-2 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#1A73E8] px-4 text-sm font-medium text-white transition-colors hover:bg-[#1557B0] sm:col-span-1"
+                    className="col-span-2 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#1A73E8] px-4 text-[13.5px] font-medium text-white whitespace-nowrap transition-colors hover:bg-[#1557B0] sm:col-span-1"
                   >
-                    <Headphones className="h-4 w-4" />
+                    <Headphones className="h-4 w-4 shrink-0" />
                     <span>Start Voice Study</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => startFlashcardSession()}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium text-[#344054] transition-colors hover:bg-[#F9FAFB] sm:px-4 sm:text-sm dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#E6EDF3] dark:hover:bg-[#222B3A]"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium text-[#344054] whitespace-nowrap transition-colors hover:bg-[#F9FAFB] sm:px-3.5 sm:text-[13.5px] dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#E6EDF3] dark:hover:bg-[#222B3A]"
                   >
                     <Layers className="h-4 w-4 shrink-0" />
-                    <span className="truncate">Review ({stats.dueCount})</span>
+                    <span>Review ({stats.dueCount})</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => startQuizSession()}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium text-[#344054] transition-colors hover:bg-[#F9FAFB] sm:px-4 sm:text-sm dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#E6EDF3] dark:hover:bg-[#222B3A]"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium text-[#344054] whitespace-nowrap transition-colors hover:bg-[#F9FAFB] sm:px-3.5 sm:text-[13.5px] dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#E6EDF3] dark:hover:bg-[#222B3A]"
                   >
                     <Sparkles className="h-4 w-4 shrink-0" />
-                    <span className="truncate">Adaptive Quiz</span>
+                    <span>Adaptive Quiz</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={startDiagnosticSession}
+                    className="col-span-2 inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium text-[#344054] whitespace-nowrap transition-colors hover:bg-[#F9FAFB] sm:col-span-1 sm:px-3.5 sm:text-[13.5px] dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#E6EDF3] dark:hover:bg-[#222B3A]"
+                  >
+                    <Compass className="h-4 w-4 shrink-0 text-[#1A73E8] dark:text-[#7BB4FF]" />
+                    <span>Quick Check</span>
                   </button>
                 </div>
               </div>
 
               {/* Offline Voice readiness compact card */}
-              <div className="rounded-xl border border-[#E4E7EC] bg-[#F8FAFC] p-4 lg:col-span-5 dark:border-[#242B37] dark:bg-[#0F141D]">
+              <div className="rounded-xl border border-[#E4E7EC] bg-[#F8FAFC] p-4 lg:col-span-4 dark:border-[#242B37] dark:bg-[#0F141D]">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <p className="text-xs font-semibold text-[#111827] dark:text-[#F8FAFC]">
@@ -626,6 +712,40 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
                     </span>
                   </button>
                 )}
+
+                {/* Adjustable Voice Speed */}
+                <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#E4E7EC] pt-3 dark:border-[#242B37]">
+                  <span className="text-xs font-medium text-[#4B5563] dark:text-[#9AA5B4]">
+                    Voice speed
+                  </span>
+                  <div
+                    className="inline-flex items-center rounded-lg bg-[#EBEEF3] p-0.5 dark:bg-[#1B222E]"
+                    role="group"
+                    aria-label="Voice speed"
+                  >
+                    {(
+                      [
+                        { value: 0.75, label: "0.75×" },
+                        { value: 1.0, label: "1×" },
+                        { value: 1.25, label: "1.25×" },
+                      ] as Array<{ value: 0.75 | 1.0 | 1.25; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        aria-pressed={speechRate === opt.value}
+                        onClick={() => setVoiceSpeed(opt.value)}
+                        className={`min-h-[30px] rounded-md px-2.5 font-mono text-[11px] font-medium tabular-nums transition-colors ${
+                          speechRate === opt.value
+                            ? "bg-white text-[#111827] shadow-sm dark:bg-[#0D1117] dark:text-[#F8FAFC]"
+                            : "text-[#4B5563] hover:text-[#111827] dark:text-[#9AA5B4] dark:hover:text-[#F8FAFC]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -654,6 +774,60 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
                   {stats.streak} {stats.streak === 1 ? "day" : "days"}
                 </div>
                 <div className="text-xs text-[#6B7280] dark:text-[#8B949E]">Study streak</div>
+              </div>
+            </div>
+
+            {/* Daily Study Goal Row */}
+            <div className="flex flex-col gap-2.5 border-t border-[#E4E7EC] bg-white px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-6 dark:border-[#242B37] dark:bg-[#141922]">
+              <div className="flex-1 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-[#111827] dark:text-[#F8FAFC]">
+                    Today&apos;s goal
+                    {stats.todayReviews >= dailyGoal && (
+                      <span className="ml-2 inline-flex items-center gap-1 font-medium text-[#137333] dark:text-[#6DD58C]">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Done
+                      </span>
+                    )}
+                  </span>
+                  <span className="font-mono font-semibold tabular-nums text-[#111827] dark:text-[#F8FAFC]">
+                    {stats.todayReviews}/{dailyGoal} reviews
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EBEEF3] dark:bg-[#1E2633]">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      stats.todayReviews >= dailyGoal
+                        ? "bg-[#0F9D58] dark:bg-[#34A853]"
+                        : "bg-[#1A73E8] dark:bg-[#5EA2FF]"
+                    }`}
+                    style={{
+                      width: `${Math.min(100, Math.round((stats.todayReviews / dailyGoal) * 100))}%`,
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div
+                className="inline-flex shrink-0 items-center gap-1 self-start rounded-lg bg-[#EBEEF3] p-0.5 sm:self-center dark:bg-[#1B222E]"
+                role="group"
+                aria-label="Daily review goal"
+              >
+                {[5, 10, 20].map((target) => (
+                  <button
+                    key={target}
+                    type="button"
+                    aria-pressed={dailyGoal === target}
+                    onClick={() => setDailyGoal(target)}
+                    className={`min-h-[30px] rounded-md px-2.5 font-mono text-[11px] font-medium tabular-nums transition-colors ${
+                      dailyGoal === target
+                        ? "bg-white text-[#111827] shadow-sm dark:bg-[#0D1117] dark:text-[#F8FAFC]"
+                        : "text-[#4B5563] hover:text-[#111827] dark:text-[#9AA5B4] dark:hover:text-[#F8FAFC]"
+                    }`}
+                  >
+                    {target}
+                  </button>
+                ))}
               </div>
             </div>
           </section>
@@ -689,18 +863,59 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
 
           {/* Chapters Grid */}
           <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-base font-semibold text-[#111827] dark:text-[#F8FAFC]">
-                Science Chapters ({merged.chapters.length})
-              </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-3">
+                <h2 className="font-display text-base font-semibold text-[#111827] dark:text-[#F8FAFC]">
+                  Chapters ({visibleChapters.length})
+                </h2>
+                <div
+                  className="inline-flex items-center rounded-lg bg-[#EBEEF3] p-0.5 dark:bg-[#1B222E]"
+                  role="tablist"
+                  aria-label="Filter chapters by subject"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={subjectFilter === "all"}
+                    onClick={() => setSubjectFilter("all")}
+                    className={`min-h-[30px] rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                      subjectFilter === "all"
+                        ? "bg-white text-[#111827] shadow-sm dark:bg-[#0D1117] dark:text-[#F8FAFC]"
+                        : "text-[#4B5563] hover:text-[#111827] dark:text-[#9AA5B4] dark:hover:text-[#F8FAFC]"
+                    }`}
+                  >
+                    All ({merged.chapters.length})
+                  </button>
+                  {merged.subjects.map((subj) => {
+                    const count = merged.chapters.filter((c) => merged.chapterSubjects[c.id] === subj).length;
+                    return (
+                      <button
+                        key={subj}
+                        type="button"
+                        role="tab"
+                        aria-selected={subjectFilter === subj}
+                        onClick={() => setSubjectFilter(subj)}
+                        className={`min-h-[30px] rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                          subjectFilter === subj
+                            ? "bg-white text-[#111827] shadow-sm dark:bg-[#0D1117] dark:text-[#F8FAFC]"
+                            : "text-[#4B5563] hover:text-[#111827] dark:text-[#9AA5B4] dark:hover:text-[#F8FAFC]"
+                        }`}
+                      >
+                        {subj} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <span className="text-xs text-[#6B7280] dark:text-[#8B949E]">
                 Tap any chapter to listen & learn
               </span>
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
-              {merged.chapters.map((chapter) => {
+              {visibleChapters.map((chapter) => {
                 const pct = getChapterMasteryPercent(chapter, store.mastery);
+                const subjectName = merged.chapterSubjects[chapter.id] || "Science";
                 const missingPrereqs = getMissingPrerequisiteConcepts(
                   chapter,
                   merged.concepts,
@@ -717,7 +932,7 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
                     <div>
                       <div className="flex items-center justify-between gap-2 text-xs text-[#6B7280] dark:text-[#8B949E]">
                         <span>
-                          Ch {chapter.order} · {chapter.gradeLabel} · {chapter.estimatedMinutes} min
+                          {subjectName} · Ch {chapter.order} · {chapter.gradeLabel} · {chapter.estimatedMinutes} min
                         </span>
                         <span className="font-mono font-semibold tabular-nums text-[#111827] dark:text-[#F8FAFC]">
                           {pct}%
@@ -796,11 +1011,19 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
                   All progress stays privately on this device. Export CSV to AnkiDroid or load new subject packs offline.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleShareProgressReport()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium whitespace-nowrap text-[#1A73E8] hover:bg-[#F1F5FF] dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#7BB4FF]"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>Share Report</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleExportAnki}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium text-[#344054] hover:bg-[#F9FAFB] dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#E6EDF3]"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium whitespace-nowrap text-[#344054] hover:bg-[#F9FAFB] dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#E6EDF3]"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5" />
                   <span>Anki CSV</span>
@@ -808,18 +1031,18 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
                 <button
                   type="button"
                   onClick={handleExportBackup}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium text-[#344054] hover:bg-[#F9FAFB] dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#E6EDF3]"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium whitespace-nowrap text-[#344054] hover:bg-[#F9FAFB] dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#E6EDF3]"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  <span>Backup JSON</span>
+                  <span>Backup</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => importInputRef.current?.click()}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium text-[#344054] hover:bg-[#F9FAFB] dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#E6EDF3]"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3 text-xs font-medium whitespace-nowrap text-[#344054] hover:bg-[#F9FAFB] dark:border-[#303948] dark:bg-[#1A212D] dark:text-[#E6EDF3]"
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  <span>Import Pack / Backup</span>
+                  <span>Import</span>
                 </button>
                 <input
                   ref={importInputRef}
@@ -833,14 +1056,14 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
                     <button
                       type="button"
                       onClick={handleResetTutorData}
-                      className="min-h-[38px] rounded-lg bg-[#D93025] px-3 text-xs font-medium text-white"
+                      className="min-h-[38px] rounded-lg bg-[#D93025] px-3 text-xs font-medium text-white whitespace-nowrap"
                     >
                       Confirm Reset
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmReset(false)}
-                      className="min-h-[38px] rounded-lg border border-[#D0D5DD] px-2.5 text-xs text-[#4B5563] dark:border-[#303948] dark:text-[#9AA5B4]"
+                      className="min-h-[38px] rounded-lg border border-[#D0D5DD] px-2.5 text-xs text-[#4B5563] whitespace-nowrap dark:border-[#303948] dark:text-[#9AA5B4]"
                     >
                       Cancel
                     </button>
@@ -849,10 +1072,10 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
                   <button
                     type="button"
                     onClick={() => setConfirmReset(true)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#C5221F] hover:bg-[#FEF2F2] dark:text-[#F28B82] dark:hover:bg-[#2B1416]"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap text-[#C5221F] hover:bg-[#FEF2F2] dark:text-[#F28B82] dark:hover:bg-[#2B1416]"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    <span>Reset Progress</span>
+                    <span>Reset</span>
                   </button>
                 )}
               </div>
@@ -1298,7 +1521,7 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
                         handleAskTutorForConcept(
                           concept,
                           language === "en"
-                            ? `I answered this question in Science: "${currentQuestion.question.en}". Can you explain clearly why "${currentQuestion.options[currentQuestion.correctIndex].label.en}" is right?`
+                            ? `I answered this question in ${merged.chapterSubjects[currentQuestion.chapterId] || "class"}: "${currentQuestion.question.en}". Can you explain clearly why "${currentQuestion.options[currentQuestion.correctIndex].label.en}" is right?`
                             : `"${currentQuestion.question.en}" question-la why "${currentQuestion.options[currentQuestion.correctIndex].label.en}" correct? Enaku simple Tanglish example oda explain pannu.`,
                         );
                       }
@@ -1446,6 +1669,8 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
         flashcards={chapterFlashcards}
         questions={chapterQuestions}
         speech={speech}
+        speechRate={speechRate}
+        onChangeSpeechRate={setVoiceSpeed}
         onChangeLanguage={setLanguage}
         onChangeMode={setVoiceModalMode}
         onRateFlashcard={handleRateFlashcard}

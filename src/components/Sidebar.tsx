@@ -31,7 +31,7 @@ export function Sidebar({
   };
 
   const navContent = (
-    <div className="flex h-full flex-col bg-white dark:bg-[#141922]">
+    <div className="safe-pt safe-pb flex h-full flex-col bg-white dark:bg-[#141922]">
       <div className="flex h-16 shrink-0 items-center justify-between border-b border-[#E4E7EC] px-5 dark:border-[#242B37]">
         <button
           type="button"

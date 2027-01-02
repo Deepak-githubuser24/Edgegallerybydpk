@@ -15,9 +15,9 @@ export const GALLERY_TASKS: GalleryTask[] = [
     id: "study-tutor",
     title: "Study Tutor",
     shortDesc:
-      "Offline voice-first Science tutor in Tanglish, Tamil & English with smart FSRS flashcards, adaptive quizzes, and misconception hints.",
+      "Offline voice-first Science & Maths tutor in Tanglish, Tamil & English with FSRS flashcards, daily goals, diagnostic checks, and misconception hints.",
     category: "llm",
-    modelLabel: "Class 6–8 Science · Offline",
+    modelLabel: "Class 6–8 Science & Maths · Offline",
     runtimeLabel: "FSRS + BKT · Voice Study Mode",
     capabilities: ["Voice Study", "Tanglish / தமிழ்", "FSRS & Quizzes"],
     accentHex: "#1A73E8",

@@ -35,7 +35,7 @@ export function SettingsDrawer({
         aria-label="Close preferences overlay"
         className="fixed inset-0 bg-black/35 backdrop-blur-[1px]"
       />
-      <div className="relative z-10 flex h-full w-full max-w-sm flex-col border-l border-[#E4E7EC] bg-white shadow-xl dark:border-[#242B37] dark:bg-[#141922]">
+      <div className="safe-pt safe-pb relative z-10 flex h-full w-full max-w-sm flex-col border-l border-[#E4E7EC] bg-white shadow-xl dark:border-[#242B37] dark:bg-[#141922]">
         <div className="flex h-16 shrink-0 items-center justify-between border-b border-[#E4E7EC] px-6 dark:border-[#242B37]">
           <h2 className="font-display text-base font-semibold text-[#111827] dark:text-[#F8FAFC]">
             Preferences

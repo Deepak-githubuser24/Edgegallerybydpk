@@ -156,7 +156,8 @@ export function VoiceModeOverlay({
       />
 
       {/* Top controls: Menu (left) and Settings (right) */}
-      <header className="relative z-20 flex items-center justify-between px-5 pt-5">
+      <header className="safe-pt relative z-20 flex items-center justify-between px-5">
+        <div className="flex h-16 w-full items-center justify-between">
         <button
           type="button"
           onClick={() => {
@@ -345,6 +346,7 @@ export function VoiceModeOverlay({
             </div>
           </div>
         )}
+        </div>
       </header>
 
       {/* Center glowing orb with multilingual welcome logo */}
@@ -433,7 +435,7 @@ export function VoiceModeOverlay({
       </div>
 
       {/* Bottom pill bar + mute button + close button */}
-      <footer className="relative z-20 px-4 pt-2 pb-7">
+      <footer className="safe-pb relative z-20 px-4 pt-2 pb-5">
         <div className="mx-auto flex max-w-md items-center gap-2.5">
           <form
             onSubmit={handleSubmit}

@@ -44,6 +44,7 @@ export function useTutorSpeech() {
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [liveTranscript, setLiveTranscript] = useState("");
+  const [speechRate, setSpeechRate] = useState<0.75 | 1.0 | 1.25>(1.0);
   const [selectedPiperVoice] = useState<PiperTamilVoiceId>("valluvar");
 
   const runIdRef = useRef(0);
@@ -131,7 +132,7 @@ export function useTutorSpeech() {
   }, []);
 
   const speakWithDeviceTts = useCallback(
-    (text: string, lang: ChatLanguage, runId: number): Promise<boolean> => {
+    (text: string, lang: ChatLanguage, runId: number, rate: number): Promise<boolean> => {
       return new Promise((resolve) => {
         if (typeof window === "undefined" || !("speechSynthesis" in window)) {
           resolve(false);
@@ -173,7 +174,7 @@ export function useTutorSpeech() {
           }
           const utt = new SpeechSynthesisUtterance(chunks[idx]);
           utt.lang = picked?.lang || langCode;
-          utt.rate = lang === "ta" ? 0.94 : 0.98;
+          utt.rate = (lang === "ta" ? 0.94 : 0.98) * rate;
           if (picked) {
             const fullVoice = voices.find((v) => v.name === picked.name && v.lang === picked.lang);
             if (fullVoice) utt.voice = fullVoice;
@@ -200,11 +201,12 @@ export function useTutorSpeech() {
   );
 
   const speak = useCallback(
-    async (text: string, lang: ChatLanguage): Promise<boolean> => {
+    async (text: string, lang: ChatLanguage, rateOverride?: 0.75 | 1.0 | 1.25): Promise<boolean> => {
       stopListening();
       stopSpeaking();
       setVoiceError(null);
       const runId = runIdRef.current;
+      const rate = rateOverride ?? speechRate;
       const cleaned = prepareTextForSpeech(text);
       if (!cleaned) return false;
 
@@ -215,16 +217,16 @@ export function useTutorSpeech() {
           const chunks = preparePiperTextChunks(cleaned, 150);
           let nextBlobPromise: Promise<Blob> | null =
             chunks.length > 0
-              ? synthesizeWithPiper(chunks[0], selectedPiperVoice, { speed: 1.0 })
+              ? synthesizeWithPiper(chunks[0], selectedPiperVoice, { speed: rate })
               : null;
 
           for (let i = 0; i < chunks.length; i += 1) {
             if (runId !== runIdRef.current) return false;
             const currentBlob = nextBlobPromise
               ? await nextBlobPromise
-              : await synthesizeWithPiper(chunks[i], selectedPiperVoice, { speed: 1.0 });
+              : await synthesizeWithPiper(chunks[i], selectedPiperVoice, { speed: rate });
             if (i + 1 < chunks.length) {
-              nextBlobPromise = synthesizeWithPiper(chunks[i + 1], selectedPiperVoice, { speed: 1.0 });
+              nextBlobPromise = synthesizeWithPiper(chunks[i + 1], selectedPiperVoice, { speed: rate });
               nextBlobPromise.catch(() => {});
             } else {
               nextBlobPromise = null;
@@ -235,7 +237,7 @@ export function useTutorSpeech() {
           return runId === runIdRef.current;
         }
 
-        const ok = await speakWithDeviceTts(cleaned, lang, runId);
+        const ok = await speakWithDeviceTts(cleaned, lang, runId, rate);
         if (!ok && runId === runIdRef.current) {
           setVoiceError(
             lang === "ta"
@@ -264,6 +266,7 @@ export function useTutorSpeech() {
       playWavBlob,
       selectedPiperVoice,
       speakWithDeviceTts,
+      speechRate,
       stopListening,
       stopSpeaking,
     ],
@@ -328,13 +331,32 @@ export function useTutorSpeech() {
         }
       }
 
+      const isNative = Boolean(
+        (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.(),
+      );
+      if (isNative && navigator.mediaDevices?.getUserMedia) {
+        try {
+          const probeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          probeStream.getTracks().forEach((t) => t.stop());
+        } catch {
+          const msg =
+            "Microphone permission is blocked. Open Android Settings → Apps → Indic Voice Tutor → Permissions → Microphone → Allow.";
+          setVoiceError(msg);
+          onNoMatchOrError?.(msg);
+          return;
+        }
+      }
+
       const w = window as unknown as {
         SpeechRecognition?: new () => BrowserSpeechRecognition;
         webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
       };
       const RecognitionCtor = w.SpeechRecognition || w.webkitSpeechRecognition;
       if (!RecognitionCtor) {
-        const msg = "Voice mic isn't available in this browser — use the large tap buttons below.";
+        const msg =
+          isNative && !tinyAsr.cachedMap[lang]
+            ? "Download the offline TinyASR pack inside AI Chat settings for offline voice recognition, or tap any button below."
+            : "Voice mic isn't available in this browser — use the large tap buttons below.";
         setVoiceError(msg);
         onNoMatchOrError?.(msg);
         return;
@@ -407,6 +429,8 @@ export function useTutorSpeech() {
     setVoiceError,
     liveTranscript,
     setLiveTranscript,
+    speechRate,
+    setSpeechRate,
     piperReady: piper.cachedVoices[selectedPiperVoice],
     piperDownloading: piper.downloadingVoiceId === selectedPiperVoice,
     piperDownloadProgress: piper.downloadProgress,

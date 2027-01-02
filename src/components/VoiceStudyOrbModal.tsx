@@ -37,11 +37,13 @@ interface VoiceSpeechAdapter {
   isListening: boolean;
   voiceError: string | null;
   liveTranscript: string;
+  speechRate?: 0.75 | 1.0 | 1.25;
+  setSpeechRate?: (rate: 0.75 | 1.0 | 1.25) => void;
   piperReady: boolean;
   piperDownloading: boolean;
   piperDownloadProgress: number;
   downloadPiperVoice: () => Promise<boolean>;
-  speak: (text: string, lang: "en" | "ta") => Promise<boolean>;
+  speak: (text: string, lang: "en" | "ta", rateOverride?: 0.75 | 1.0 | 1.25) => Promise<boolean>;
   stopSpeaking: () => void;
   listenOnce: (
     lang: "en" | "ta",
@@ -61,6 +63,8 @@ interface VoiceStudyOrbModalProps {
   flashcards: TutorFlashcard[];
   questions: TutorQuizQuestion[];
   speech: VoiceSpeechAdapter;
+  speechRate?: 0.75 | 1.0 | 1.25;
+  onChangeSpeechRate?: (rate: 0.75 | 1.0 | 1.25) => void;
   onChangeLanguage: (lang: TutorDisplayLanguage) => void;
   onChangeMode: (mode: VoiceStudyMode) => void;
   onRateFlashcard: (card: TutorFlashcard, rating: FsrsRating) => void;
@@ -84,6 +88,8 @@ export function VoiceStudyOrbModal({
   flashcards,
   questions,
   speech,
+  speechRate,
+  onChangeSpeechRate,
   onChangeLanguage,
   onChangeMode,
   onRateFlashcard,
@@ -91,6 +97,13 @@ export function VoiceStudyOrbModal({
   onAskTutor,
   onClose,
 }: VoiceStudyOrbModalProps) {
+  const activeSpeed: 0.75 | 1.0 | 1.25 = speechRate ?? speech.speechRate ?? 1.0;
+  const cycleSpeed = () => {
+    const next: 0.75 | 1.0 | 1.25 =
+      activeSpeed === 0.75 ? 1.0 : activeSpeed === 1.0 ? 1.25 : 0.75;
+    speech.setSpeechRate?.(next);
+    onChangeSpeechRate?.(next);
+  };
   const [lessonIndex, setLessonIndex] = useState(0);
   const [cardIndex, setCardIndex] = useState(0);
   const [cardRevealed, setCardRevealed] = useState(false);
@@ -504,7 +517,8 @@ export function VoiceStudyOrbModal({
       className="fixed inset-0 z-50 flex flex-col justify-between bg-[#050911] text-white"
     >
       {/* Top Bar */}
-      <header className="flex shrink-0 items-center justify-between gap-2 px-4 pt-4 pb-2 sm:px-6">
+      <header className="safe-pt flex shrink-0 items-center justify-between gap-2 px-4 pb-2 sm:px-6">
+        <div className="flex h-15 w-full items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => {
@@ -552,6 +566,7 @@ export function VoiceStudyOrbModal({
         >
           {language === "tanglish" ? "Tanglish" : language === "ta" ? "தமிழ்" : "EN"}
         </button>
+        </div>
       </header>
 
       {/* Main Scrollable Center Stage */}
@@ -846,9 +861,9 @@ export function VoiceStudyOrbModal({
       </main>
 
       {/* Bottom voice control & Tanglish typed command bar */}
-      <footer className="shrink-0 border-t border-white/10 bg-[#070C16] px-4 py-3.5 sm:px-6">
-        <div className="mx-auto flex max-w-lg items-center gap-2.5">
-          <form onSubmit={handleManualSubmit} className="flex flex-1 items-center rounded-xl border border-white/15 bg-white/6 px-3">
+      <footer className="safe-pb shrink-0 border-t border-white/10 bg-[#070C16] px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-lg items-center gap-2">
+          <form onSubmit={handleManualSubmit} className="flex min-w-0 flex-1 items-center rounded-xl border border-white/15 bg-white/6 px-3">
             <input
               type="text"
               value={manualDraft}
@@ -865,9 +880,18 @@ export function VoiceStudyOrbModal({
 
           <button
             type="button"
+            onClick={cycleSpeed}
+            aria-label={`Change voice speed (currently ${activeSpeed}x)`}
+            className="inline-flex h-12 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/8 px-2.5 font-mono text-xs font-medium tabular-nums text-white hover:bg-white/15"
+          >
+            {activeSpeed}×
+          </button>
+
+          <button
+            type="button"
             onClick={() => setHandsFree((h) => !h)}
             aria-label={handsFree ? "Disable hands-free auto listen" : "Enable hands-free auto listen"}
-            className={`inline-flex h-12 shrink-0 items-center justify-center rounded-xl px-3 text-xs font-medium ${
+            className={`inline-flex h-12 shrink-0 items-center justify-center rounded-xl px-2.5 text-xs font-medium ${
               handsFree
                 ? "border border-emerald-400/40 bg-emerald-500/15 text-emerald-200"
                 : "border border-white/15 bg-white/8 text-white/70"

@@ -579,6 +579,17 @@ const TANGLISH_SCIENCE_ALIASES: Array<string[]> = [
   ["iron", "irumbu", "இரும்பு"],
   ["copper", "sembu", "செம்பு"],
   ["fuse", "ஃபியூஸ்", "mcb"],
+  // Maths Tanglish aliases
+  ["fraction", "pinam", "bhinnam", "பின்னம்"],
+  ["decimal", "thasam", "dasamam", "தசமம்"],
+  ["perimeter", "sutralavu", "சுற்றளவு", "fence", "veli"],
+  ["area", "parappalavu", "பரப்பளவு", "tiles"],
+  ["ratio", "vigitham", "விகிதம்"],
+  ["percentage", "percent", "sathaveetham", "சதவீதம்"],
+  ["profit", "laabam", "labam", "லாபம்"],
+  ["loss", "nashtam", "நஷ்டம்"],
+  ["square", "sathuram", "சதுரம்"],
+  ["rectangle", "sevvagam", "செவ்வகம்"],
 ];
 
 function expandTanglishSynonyms(tokens: Set<string>): Set<string> {
@@ -882,6 +893,14 @@ export function parseProgressBackupJson(raw: string):
         reviewLog: Array.isArray(p.reviewLog) ? (p.reviewLog as ReviewLogEntry[]) : [],
         customPacks: Array.isArray(p.customPacks) ? (p.customPacks as CurriculumPack[]) : [],
         lastChapterId: typeof p.lastChapterId === "string" ? p.lastChapterId : undefined,
+        dailyGoal:
+          typeof p.dailyGoal === "number" && p.dailyGoal >= 1 && p.dailyGoal <= 100
+            ? p.dailyGoal
+            : undefined,
+        speechRate:
+          p.speechRate === 0.75 || p.speechRate === 1.0 || p.speechRate === 1.25
+            ? p.speechRate
+            : undefined,
       },
     };
   } catch {
@@ -928,4 +947,155 @@ export function mergeCurriculumPacks(
 
   const concepts = chapters.flatMap((c) => c.concepts);
   return { chapters, concepts, flashcards, questions };
+}
+
+/** Counts total flashcards and quiz questions completed today (local calendar day). */
+export function countTodayReviews(reviewLog: ReviewLogEntry[], now = Date.now()): number {
+  const today = new Date(now);
+  const y = today.getFullYear();
+  const m = today.getMonth();
+  const d = today.getDate();
+  return reviewLog.filter((entry) => {
+    const dt = new Date(entry.timestamp);
+    return dt.getFullYear() === y && dt.getMonth() === m && dt.getDate() === d;
+  }).length;
+}
+
+/**
+ * Picks 1 diagnostic question per chapter (preferring difficulty 1–2)
+ * so new students can quickly seed mastery across Science & Maths.
+ */
+export function buildPlacementDiagnosticQuiz(
+  chapters: TutorChapter[],
+  questions: TutorQuizQuestion[],
+  maxQuestions = 4,
+): TutorQuizQuestion[] {
+  const picked: TutorQuizQuestion[] = [];
+  for (const ch of chapters) {
+    if (picked.length >= maxQuestions) break;
+    const chQs = questions.filter((q) => q.chapterId === ch.id);
+    if (chQs.length === 0) continue;
+    const sorted = [...chQs].sort((a, b) => a.difficulty - b.difficulty);
+    picked.push(sorted[0]);
+  }
+  return picked;
+}
+
+/**
+ * Creates a clean plain-text progress report ready to share with parents or teachers
+ * offline (via WhatsApp / SMS / clipboard) with zero servers or accounts.
+ */
+export function buildShareableProgressReport(params: {
+  language: TutorDisplayLanguage;
+  concepts: ScienceConcept[];
+  mastery: Record<string, ConceptMasteryState>;
+  reviewLog: ReviewLogEntry[];
+  dailyGoal: number;
+  now?: number;
+}): string {
+  const { language, concepts, mastery, reviewLog, dailyGoal, now = Date.now() } = params;
+  const mastered = concepts.filter((c) => (mastery[c.id]?.pKnown ?? 0) >= MASTERY_THRESHOLD);
+  const weak = concepts.filter((c) => {
+    const m = mastery[c.id];
+    return m && m.attempts > 0 && getMasteryTier(m) === "weak";
+  });
+  const acc = computeOverallQuizAccuracy(reviewLog);
+  const streak = computeStreakDays(reviewLog, now);
+  const todayCount = countTodayReviews(reviewLog, now);
+  const dateLabel = new Date(now).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+
+  if (language === "ta") {
+    const weakText =
+      weak.length > 0
+        ? weak.slice(0, 4).map((c) => `• ${c.title.ta}`).join("\n")
+        : "• இப்போது பலவீனமான பகுதிகள் இல்லை!";
+    return [
+      `Indic Voice Tutor — படிப்பு அறிக்கை (${dateLabel})`,
+      `தேர்ச்சி பெற்ற கருத்துகள்: ${mastered.length}/${concepts.length}`,
+      `இன்றைய பயிற்சி: ${todayCount}/${dailyGoal} · தொடர் நாட்கள்: ${streak}`,
+      `வினாடி வினா துல்லியம்: ${acc === null ? "இன்னும் தொடங்கவில்லை" : `${acc}%`}`,
+      ``,
+      `மீண்டும் பயிற்சி செய்ய வேண்டியவை:`,
+      weakText,
+    ].join("\n");
+  }
+
+  const weakText =
+    weak.length > 0
+      ? weak
+          .slice(0, 4)
+          .map((c) => `• ${language === "tanglish" ? `${c.title.en} (${c.title.ta})` : c.title.en}`)
+          .join("\n")
+      : "• No weak spots flagged yet!";
+
+  return [
+    `Indic Voice Tutor — Study Progress (${dateLabel})`,
+    `Mastered concepts: ${mastered.length}/${concepts.length}`,
+    `Today's goal: ${todayCount}/${dailyGoal} reviews · Streak: ${streak} day(s)`,
+    `Quiz accuracy: ${acc === null ? "Not started" : `${acc}%`}`,
+    ``,
+    `Focus next on:`,
+    weakText,
+  ].join("\n");
+}
+
+/** Merges multiple built-in packs + user-imported packs and tracks each chapter's subject. */
+export function mergeAllCurriculumPacks(
+  basePacks: CurriculumPack[],
+  customPacks: CurriculumPack[],
+): {
+  chapters: TutorChapter[];
+  concepts: ScienceConcept[];
+  flashcards: TutorFlashcard[];
+  questions: TutorQuizQuestion[];
+  chapterSubjects: Record<string, string>;
+  subjects: string[];
+} {
+  const allPacks = [...basePacks, ...customPacks];
+  const chapters: TutorChapter[] = [];
+  const flashcards: TutorFlashcard[] = [];
+  const questions: TutorQuizQuestion[] = [];
+  const chapterSubjects: Record<string, string> = {};
+  const subjectSet = new Set<string>();
+  const seenChapters = new Set<string>();
+  const seenCards = new Set<string>();
+  const seenQuestions = new Set<string>();
+
+  for (const pack of allPacks) {
+    const subj = pack.subject || "General";
+    subjectSet.add(subj);
+    for (const ch of pack.chapters) {
+      if (!seenChapters.has(ch.id)) {
+        chapters.push(ch);
+        chapterSubjects[ch.id] = subj;
+        seenChapters.add(ch.id);
+      }
+    }
+    for (const card of pack.flashcards) {
+      if (!seenCards.has(card.id)) {
+        flashcards.push(card);
+        seenCards.add(card.id);
+      }
+    }
+    for (const q of pack.questions) {
+      if (!seenQuestions.has(q.id)) {
+        questions.push(q);
+        seenQuestions.add(q.id);
+      }
+    }
+  }
+
+  const concepts = chapters.flatMap((c) => c.concepts);
+  return {
+    chapters,
+    concepts,
+    flashcards,
+    questions,
+    chapterSubjects,
+    subjects: Array.from(subjectSet),
+  };
 }

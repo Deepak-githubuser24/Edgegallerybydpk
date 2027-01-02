@@ -81,9 +81,14 @@ export default function App() {
     MODEL_ALLOWLIST.find((m) => m.id === settings.activeModelId) ?? MODEL_ALLOWLIST[0];
   const defaultChatModel = getActiveModelRuntime(settings.activeModelId);
   const headerTitle = getHeaderTitle(activeTask);
+  const isCapacitorNative =
+    typeof window !== "undefined" &&
+    Boolean(
+      (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.(),
+    );
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#F6F8FB] text-[#111827] dark:bg-[#0D1117] dark:text-[#E6EDF3]">
+    <div className="flex h-dvh overflow-hidden bg-[#F6F8FB] text-[#111827] dark:bg-[#0D1117] dark:text-[#E6EDF3]">
       <Sidebar
         activeTask={activeTask}
         onSelectTask={setActiveTask}
@@ -94,8 +99,9 @@ export default function App() {
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Clean single-line Top Bar */}
-        <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-[#E4E7EC] bg-white px-4 sm:px-6 dark:border-[#242B37] dark:bg-[#141922]">
+        {/* Clean single-line Top Bar with safe-area padding */}
+        <header className="safe-pt flex shrink-0 items-center justify-between gap-3 border-b border-[#E4E7EC] bg-white px-4 dark:border-[#242B37] dark:bg-[#141922] sm:px-6">
+          <div className="flex h-15 min-w-0 flex-1 items-center justify-between gap-3 sm:h-16">
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
@@ -128,7 +134,7 @@ export default function App() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            <PWAInstallButton compact />
+            {!isCapacitorNative && <PWAInstallButton compact />}
 
             <button
               type="button"
@@ -155,11 +161,12 @@ export default function App() {
               <span className="hidden sm:inline">Preferences</span>
             </button>
           </div>
+          </div>
         </header>
 
         <OfflineIndicator />
 
-        <main className="flex-1 overflow-y-auto">
+        <main className="safe-pb flex-1 overflow-y-auto">
           {activeTask === "home" && (
             <HomeGalleryView
               onSelectTask={setActiveTask}
