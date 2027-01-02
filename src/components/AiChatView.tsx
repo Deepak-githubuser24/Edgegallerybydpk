@@ -71,6 +71,8 @@ import {
   splitTextIntoSpeechChunks,
   stripContinuationOverlap,
 } from "../utils/offlineModels";
+import { isCapacitorNativeApp, safeParseJsonResponse } from "../utils/apiClient";
+import { registerBackHandler } from "../utils/backNavigation";
 import { ChatSettingsPanel } from "./ChatSettingsPanel";
 import { FormattedText } from "./FormattedText";
 import { VoiceModeOverlay } from "./VoiceModeOverlay";
@@ -809,24 +811,24 @@ export function AiChatView({
 
           if (typeof window !== "undefined" && "speechSynthesis" in window) {
             const voices = await loadBrowserVoices();
-            const matchedVoice = pickSpeechVoice(voices, activeLanguage, {
-              requireLocal: isBrowserOffline,
-            });
-            if (matchedVoice) {
-              const res = await speakChunksLocally(
-                item.text,
-                activeLanguage,
-                matchedVoice,
-                SPEEDS[ttsSpeedIdx],
-                runId,
-              );
-              if (res === "cancelled") return;
-              if (res === "error") {
-                hadError = true;
-                break;
-              }
-              continue;
+            // On Android WebView, localService may be false or getVoices() may return []
+            // even though the system TTS engine speaks en-IN/ta-IN natively.
+            const matchedVoice =
+              pickSpeechVoice(voices, activeLanguage, { requireLocal: isBrowserOffline }) ??
+              pickSpeechVoice(voices, activeLanguage);
+            const res = await speakChunksLocally(
+              item.text,
+              activeLanguage,
+              matchedVoice,
+              SPEEDS[ttsSpeedIdx],
+              runId,
+            );
+            if (res === "cancelled") return;
+            if (res === "error") {
+              hadError = true;
+              break;
             }
+            continue;
           }
           hadError = true;
           break;
@@ -896,7 +898,9 @@ export function AiChatView({
       audioRef.current.pause();
     }
     const cleanSpeech = prepareTextForSpeech(targetMsg.text);
+    const hasRemoteApi = !isBrowserOffline && !isCapacitorNativeApp();
     const playServerTts = async (): Promise<boolean> => {
+      if (!hasRemoteApi) return false;
       let dataUrl = ttsCacheRef.current[`${targetMsg.id}-${activeLanguage}`];
       if (!dataUrl) {
         setTtsLoading(true);
@@ -909,11 +913,11 @@ export function AiChatView({
               language: isTamil ? "ta-IN" : "en-US",
             }),
           });
-          const data = (await res.json()) as {
+          const data = await safeParseJsonResponse<{
             audioBase64?: string;
             mimeType?: string;
             error?: string;
-          };
+          }>(res, "Online voice synthesis is unavailable inside the offline app.");
           if (!res.ok || !data.audioBase64) {
             throw new Error(data.error || "Speech synthesis failed.");
           }
@@ -951,40 +955,31 @@ export function AiChatView({
 
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       const voices = await loadBrowserVoices();
-      const matchedVoice = pickSpeechVoice(voices, activeLanguage, {
-        requireLocal: isBrowserOffline,
-      });
+      const matchedVoice =
+        pickSpeechVoice(voices, activeLanguage, { requireLocal: isBrowserOffline }) ??
+        pickSpeechVoice(voices, activeLanguage);
       setHasLocalTtsVoice(Boolean(matchedVoice) || voices.length === 0);
 
-      if (matchedVoice) {
-        const res = await speakChunksLocally(
-          targetMsg.text,
-          activeLanguage,
-          matchedVoice,
-          SPEEDS[ttsSpeedIdx],
-          runId,
-        );
-        if (ttsRunIdRef.current === runId) setTtsPlaying(false);
-        if (res === "ok" || res === "cancelled") return;
-      } else if (isBrowserOffline) {
-        setTtsError(
-          isTamil
-            ? "Offline Tamil voice not installed. Android Settings → Languages → Text-to-speech → Google Speech Services → Install Tamil."
-            : "Offline voice pack not installed. Enable it in Android Text-to-speech settings.",
-        );
-        return;
-      }
+      const res = await speakChunksLocally(
+        targetMsg.text,
+        activeLanguage,
+        matchedVoice,
+        SPEEDS[ttsSpeedIdx],
+        runId,
+      );
+      if (ttsRunIdRef.current === runId) setTtsPlaying(false);
+      if (res === "ok" || res === "cancelled") return;
     }
 
-    if (!isBrowserOffline) {
+    if (hasRemoteApi) {
       await playServerTts();
       return;
     }
 
     setTtsError(
       isTamil
-        ? "Offline Tamil voice unavailable. Install Tamil voice data in Android Text-to-speech settings."
-        : "Local speech synthesis is unavailable on this device.",
+        ? "Offline Tamil voice unavailable. Download Piper Tamil voice or install Tamil in Android Text-to-speech settings."
+        : "Offline English voice unavailable. Check Android Settings → Text-to-speech output.",
     );
   };
 
@@ -1015,6 +1010,18 @@ export function AiChatView({
     setTtsPlaying(false);
   };
 
+  const stopVoiceChatRef = useRef(stopVoiceChat);
+  stopVoiceChatRef.current = stopVoiceChat;
+  useEffect(() => {
+    return registerBackHandler(() => {
+      if (voiceChatActiveRef.current) {
+        stopVoiceChatRef.current();
+        return true;
+      }
+      return false;
+    });
+  }, []);
+
   const speakTextAndThen = async (text: string, onDone: () => void) => {
     const cleanText = prepareTextForSpeech(text);
     if (!cleanText) {
@@ -1036,7 +1043,9 @@ export function AiChatView({
       audioRef.current.pause();
     }
 
+    const hasRemoteApi = !isBrowserOffline && !isCapacitorNativeApp();
     const playOnlineFallback = async (): Promise<boolean> => {
+      if (!hasRemoteApi) return false;
       try {
         const res = await fetch("/api/tts", {
           method: "POST",
@@ -1046,7 +1055,10 @@ export function AiChatView({
             language: isTamil ? "ta-IN" : "en-US",
           }),
         });
-        const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
+        const data = await safeParseJsonResponse<{ audioBase64?: string; mimeType?: string }>(
+          res,
+          "Online voice synthesis is unavailable inside the offline app.",
+        );
         if (!res.ok || !data.audioBase64 || ttsRunIdRef.current !== runId) return false;
         const audio = new Audio(`data:${data.mimeType || "audio/wav"};base64,${data.audioBase64}`);
         audio.playbackRate = SPEEDS[ttsSpeedIdx];
@@ -1078,39 +1090,29 @@ export function AiChatView({
 
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       const voices = await loadBrowserVoices();
-      const matchedVoice = pickSpeechVoice(voices, activeLanguage, {
-        requireLocal: isBrowserOffline,
-      });
+      const matchedVoice =
+        pickSpeechVoice(voices, activeLanguage, { requireLocal: isBrowserOffline }) ??
+        pickSpeechVoice(voices, activeLanguage);
       if (voices.length > 0) {
         setHasLocalTtsVoice(Boolean(matchedVoice));
       }
 
-      if (matchedVoice) {
-        setTtsError(null);
-        const result = await speakChunksLocally(
-          text,
-          activeLanguage,
-          matchedVoice,
-          SPEEDS[ttsSpeedIdx],
-          runId,
-        );
-        if (result === "ok") {
-          finishOnce();
-          return;
-        }
-        if (result === "cancelled") return;
-      } else if (isBrowserOffline) {
-        setTtsError(
-          isTamil
-            ? "Offline Tamil TTS voice missing — install Tamil in Android Text-to-speech settings."
-            : "Offline TTS voice missing — install voice data in Android settings.",
-        );
+      setTtsError(null);
+      const result = await speakChunksLocally(
+        text,
+        activeLanguage,
+        matchedVoice,
+        SPEEDS[ttsSpeedIdx],
+        runId,
+      );
+      if (result === "ok") {
         finishOnce();
         return;
       }
+      if (result === "cancelled") return;
     }
 
-    if (!isBrowserOffline) {
+    if (hasRemoteApi) {
       const ok = await playOnlineFallback();
       if (ok) return;
     }
@@ -1766,8 +1768,26 @@ export function AiChatView({
 
     setTimeout(scrollToBottom, 40);
 
-    // If image attached, route through /api/vision
+    // If image attached, explain clearly in offline/APK mode; otherwise route through /api/vision
     if (sentImage) {
+      if (isOfflineMode || isCpuOfflineMode || isCapacitorNativeApp() || isBrowserOffline) {
+        updateThread(targetThreadId, (t) => ({
+          ...t,
+          messages: t.messages.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  error:
+                    isOfflineMode || isCpuOfflineMode
+                      ? `${selectedModelSpec.displayName} (offline CPU) is text-only and cannot read images. Remove the image to chat offline, or open the web version with a vision model.`
+                      : "Image questions need the online server with a vision model. They are unavailable inside the standalone offline APK.",
+                }
+              : m,
+          ),
+        }));
+        setStreaming(false);
+        return;
+      }
       try {
         const res = await fetch("/api/vision", {
           method: "POST",
@@ -1780,12 +1800,15 @@ export function AiChatView({
             thinkingLevel: activeThread.thinkingLevel,
           }),
         });
-        const data = (await res.json()) as {
+        const data = await safeParseJsonResponse<{
           text?: string;
           thought?: string;
           metrics?: ChatMessage["metrics"];
           error?: string;
-        };
+        }>(
+          res,
+          "Image analysis requires the online server with a vision model and is unavailable in offline mode.",
+        );
         if (!res.ok) throw new Error(data.error || "Image analysis failed.");
         updateThread(targetThreadId, (t) => ({
           ...t,
@@ -2547,14 +2570,16 @@ export function AiChatView({
         )}
 
         {showScrollBtn && (
-          <button
-            type="button"
-            onClick={scrollToBottom}
-            aria-label="Scroll to latest message"
-            className="sticky bottom-3 left-1/2 -translate-x-1/2 inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#C7DFFB] text-[#1A5FB4] shadow-md hover:bg-[#B2D2FA] dark:bg-[#1E334D] dark:text-[#86B7FE]"
-          >
-            <ArrowDown className="h-4 w-4" />
-          </button>
+          <div className="pointer-events-none sticky bottom-3 flex justify-end pr-1">
+            <button
+              type="button"
+              onClick={scrollToBottom}
+              aria-label="Scroll to latest message"
+              className="pointer-events-auto inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#93C5FD]/60 bg-[#C7DFFB]/95 text-[#1A5FB4] shadow-md backdrop-blur hover:bg-[#B2D2FA] dark:border-[#2F4F75] dark:bg-[#1E334D]/95 dark:text-[#86B7FE]"
+            >
+              <ArrowDown className="h-4 w-4" />
+            </button>
+          </div>
         )}
       </div>
 

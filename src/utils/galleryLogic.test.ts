@@ -28,6 +28,7 @@ import {
   pickSpeechVoice,
   prepareTextForSpeech,
   sanitizeChatTurns,
+  shouldDisablePromptCache,
   shouldOfferCpuFallback,
   splitTextIntoSpeechChunks,
   stripContinuationOverlap,
@@ -35,6 +36,8 @@ import {
   trimHistoryByTokenBudget,
   trimRecentHistory,
 } from "./offlineModels";
+import { safeParseJsonResponse } from "./apiClient";
+import { dispatchBackNavigation, getBackHandlerCount, registerBackHandler } from "./backNavigation";
 import {
   buildPiperInferenceParams,
   createBoundedAudioCache,
@@ -263,11 +266,11 @@ test("getCpuChatConfig uses tighter sampling, real nCtx, repeat penalty, and con
   );
   assert.equal(gemmaTa.family, "gemma3");
   assert.equal(gemmaTa.temperature, 0.6);
-  assert.equal(gemmaTa.penaltyRepeat, 1.06);
+  assert.equal(gemmaTa.penaltyRepeat, 1.08);
   assert.equal(gemmaTa.topK, 64);
   assert.equal(gemmaTa.topP, 0.95);
   assert.equal(gemmaTa.maxTokens, 520);
-  assert.equal(gemmaTa.historyTokenBudget, 380);
+  assert.equal(gemmaTa.historyTokenBudget, 640);
   assert.equal(gemmaTa.nCtx, 2048);
   assert.equal(gemmaTa.cachePrompt, true);
   assert.equal(gemmaTa.chatTemplateKwargs, undefined);
@@ -280,8 +283,8 @@ test("getCpuChatConfig uses tighter sampling, real nCtx, repeat penalty, and con
     "ta",
     { thinkingLevel: "medium", isContinuation: true },
   );
-  assert.equal(gemmaCont.penaltyRepeat, 1.15);
-  assert.equal(gemmaCont.historyTokenBudget, 240);
+  assert.equal(gemmaCont.penaltyRepeat, 1.16);
+  assert.equal(gemmaCont.historyTokenBudget, 320);
 
   const gemmaVoice = getCpuChatConfig(
     "https://huggingface.co/unsloth/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q5_K_M.gguf",
@@ -289,7 +292,8 @@ test("getCpuChatConfig uses tighter sampling, real nCtx, repeat penalty, and con
     { thinkingLevel: "high", voiceMode: true },
   );
   assert.equal(gemmaVoice.maxTokens, 200);
-  assert.equal(gemmaVoice.historyTokenBudget, 240);
+  assert.equal(gemmaVoice.historyTokenBudget, 460);
+  assert.equal(gemmaVoice.penaltyRepeat, 1.14);
   assert.ok(gemmaVoice.systemPrompt.includes("2 to 3 short sentences"));
 
   assert.equal(getOfflineMaxTokensForDepth("minimal"), 180);
@@ -481,6 +485,45 @@ test("createBoundedAudioCache enforces max size with LRU promotion and eviction 
   assert.equal(cache.get("c"), "wav-c");
   cache.clear();
   assert.equal(cache.size(), 0);
+});
+
+test("shouldDisablePromptCache, backNavigation LIFO stack, and safeParseJsonResponse handle offline APK edge cases", async () => {
+  assert.equal(shouldDisablePromptCache(6, 4, true), true);
+  assert.equal(shouldDisablePromptCache(4, 4, true), false);
+  assert.equal(shouldDisablePromptCache(2, 2, false), true);
+
+  const order: string[] = [];
+  const offRoot = registerBackHandler(() => {
+    order.push("root");
+    return true;
+  });
+  const offModal = registerBackHandler(() => {
+    order.push("modal");
+    return true;
+  });
+  assert.equal(getBackHandlerCount(), 2);
+  assert.equal(dispatchBackNavigation(), true);
+  assert.deepEqual(order, ["modal"]);
+  offModal();
+  assert.equal(dispatchBackNavigation(), true);
+  assert.deepEqual(order, ["modal", "root"]);
+  offRoot();
+  assert.equal(dispatchBackNavigation(), false);
+
+  const htmlRes = new Response("<!doctype html><html></html>", {
+    status: 200,
+    headers: { "content-type": "text/html" },
+  });
+  await assert.rejects(
+    () => safeParseJsonResponse(htmlRes, "Offline server unavailable."),
+    /Offline server unavailable\./,
+  );
+
+  const jsonRes = new Response(JSON.stringify({ ok: true }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+  assert.deepEqual(await safeParseJsonResponse<{ ok: boolean }>(jsonRes, "err"), { ok: true });
 });
 
 

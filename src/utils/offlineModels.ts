@@ -369,6 +369,15 @@ export interface CpuChatConfig {
   chatTemplateKwargs?: Record<string, boolean>;
 }
 
+export function shouldDisablePromptCache(
+  originalMessageCount: number,
+  trimmedMessageCount: number,
+  baseCachePrompt: boolean,
+): boolean {
+  if (!baseCachePrompt) return true;
+  return trimmedMessageCount < originalMessageCount;
+}
+
 export function getCpuChatConfig(
   ggufUrl: string,
   language: "en" | "ta",
@@ -385,7 +394,19 @@ export function getCpuChatConfig(
   const maxTokens = isContinuation
     ? Math.min(360, Math.max(220, Math.round(baseMaxTokens * 0.7)))
     : baseMaxTokens;
-  const historyTokenBudget = isContinuation ? 240 : voiceMode ? 240 : 380;
+  // Tamil characters consume ~2.5-3x more tokens than English; give Gemma-3 enough room
+  // so voice chats do not hit auto-trim after a single turn and echo the same answer.
+  const historyTokenBudget = isTamilLm
+    ? isContinuation
+      ? 240
+      : voiceMode
+        ? 320
+        : 440
+    : isContinuation
+      ? 320
+      : voiceMode
+        ? 460
+        : 640;
 
   if (isTamilLm) {
     const basePrompt =
@@ -400,10 +421,10 @@ export function getCpuChatConfig(
     return {
       family: "qwen35",
       systemPrompt: basePrompt + voiceHint,
-      temperature: isContinuation ? 0.65 : 0.55,
+      temperature: isContinuation ? 0.65 : voiceMode ? 0.62 : 0.55,
       topP: 0.9,
       topK: 40,
-      penaltyRepeat: isContinuation ? 1.12 : 1.05,
+      penaltyRepeat: isContinuation ? 1.14 : voiceMode ? 1.1 : 1.05,
       maxTokens,
       historyTokenBudget,
       nCtx: 1024,
@@ -421,18 +442,18 @@ export function getCpuChatConfig(
       : "You are a clear, helpful assistant. Answer naturally in plain language.";
   const voiceHint = voiceMode
     ? language === "ta"
-      ? " 2-3 சிறிய வாக்கியங்களில் பதில் சொல்லுங்கள்."
+      ? " 2-3 சிறிய வாக்கியங்களில் புதிய தகவலுடன் பதில் சொல்லுங்கள்; முந்தைய பதிலை மீண்டும் சொல்ல வேண்டாம்."
       : " Reply in 2 to 3 short sentences suited for speech."
     : "";
 
   return {
     family: "gemma3",
     systemPrompt: basePrompt + voiceHint,
-    temperature: isContinuation ? 0.68 : 0.6,
+    temperature: isContinuation ? 0.68 : voiceMode ? 0.65 : 0.6,
     topP: 0.95,
     topK: 64,
-    // Mild repeat penalty prevents Gemma-3-1B continuation loops without harming Tamil grammar
-    penaltyRepeat: isContinuation ? 1.15 : 1.06,
+    // Stronger repeat penalty in voice/continuation prevents Gemma-3-1B from echoing its last Tamil turn
+    penaltyRepeat: isContinuation ? 1.16 : voiceMode ? 1.14 : 1.08,
     maxTokens,
     historyTokenBudget,
     nCtx: 2048,

@@ -35,6 +35,7 @@ import type {
   TutorQuizQuestion,
   VoiceStudyMode,
 } from "../types/tutor";
+import { registerBackHandler } from "../utils/backNavigation";
 import { loadStoredJson, saveStoredJson } from "../utils/galleryLogic";
 import {
   analyzeQuizPerformance,
@@ -176,6 +177,21 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
     const scroller = topRef.current?.closest("main");
     if (scroller) scroller.scrollTop = 0;
   }, [subView, activeChapterId]);
+
+  const subViewRef = useRef<SubView>(subView);
+  subViewRef.current = subView;
+  const stopAllRef = useRef(speech.stopAll);
+  stopAllRef.current = speech.stopAll;
+  useEffect(() => {
+    return registerBackHandler(() => {
+      if (subViewRef.current !== "home") {
+        stopAllRef.current();
+        setSubView("home");
+        return true;
+      }
+      return false;
+    });
+  }, []);
 
   const merged = useMemo(
     () => mergeAllCurriculumPacks([STARTER_SCIENCE_PACK, STARTER_MATHS_PACK], store.customPacks),

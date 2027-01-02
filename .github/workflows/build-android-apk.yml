@@ -64,6 +64,25 @@ jobs:
           else:
               print("AndroidManifest.xml already contains audio permissions")
 
+          # Prevent double keyboard resizing (adjustResize + ime() padding causes a black gap above Gboard).
+          if "android:windowSoftInputMode=" in manifest:
+              manifest = re.sub(
+                  r'android:windowSoftInputMode="[^"]*"',
+                  'android:windowSoftInputMode="adjustNothing"',
+                  manifest,
+              )
+          else:
+              manifest, count = re.subn(
+                  r"(<activity\b)",
+                  r'\1\n            android:windowSoftInputMode="adjustNothing"',
+                  manifest,
+                  count=1,
+              )
+              if count == 0:
+                  raise SystemExit("No <activity> tag found in AndroidManifest.xml")
+          manifest_path.write_text(manifest, encoding="utf-8")
+          print("Patched AndroidManifest.xml windowSoftInputMode=adjustNothing")
+
           main_activity_files = list(Path("android/app/src/main/java").rglob("MainActivity.java"))
           if not main_activity_files:
               raise SystemExit("MainActivity.java not found")
@@ -81,6 +100,8 @@ jobs:
           import android.os.Bundle;
           import android.view.View;
           import android.webkit.PermissionRequest;
+          import android.webkit.WebView;
+          import androidx.activity.OnBackPressedCallback;
           import androidx.core.app.ActivityCompat;
           import androidx.core.content.ContextCompat;
           import androidx.core.graphics.Insets;
@@ -115,6 +136,8 @@ jobs:
                       controller.setAppearanceLightNavigationBars(!isNight);
                   }}
 
+                  // With windowSoftInputMode="adjustNothing", applying systemBars + displayCutout + ime
+                  // padding here moves content up by EXACTLY 1x keyboard height (no black gap).
                   View content = findViewById(android.R.id.content);
                   if (content != null) {{
                       content.setBackgroundColor(barBg);
@@ -129,6 +152,29 @@ jobs:
                       }});
                       ViewCompat.requestApplyInsets(content);
                   }}
+
+                  // Route Android hardware/gesture Back through the app's LIFO back stack first
+                  // so Back returns from modals/Study Tutor/Chat before exiting the app.
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {{
+                      @Override
+                      public void handleOnBackPressed() {{
+                          WebView wv = (MainActivity.this.bridge != null)
+                                  ? MainActivity.this.bridge.getWebView()
+                                  : null;
+                          if (wv == null) {{
+                              MainActivity.this.finish();
+                              return;
+                          }}
+                          wv.evaluateJavascript(
+                                  "Boolean(window.__appHandleBack && window.__appHandleBack())",
+                                  value -> {{
+                                      if (!"true".equals(value)) {{
+                                          MainActivity.this.finish();
+                                      }}
+                                  }}
+                          );
+                      }}
+                  }});
 
                   // Keep Capacitor's BridgeWebChromeClient intact (file uploads, camera, etc.)
                   // while ensuring WebView microphone requests trigger Android's runtime prompt.
@@ -205,9 +251,7 @@ jobs:
               }}
           }}
           """
-          # Remove 10-space leading indent from Python triple-quoted block
-          lines = [line[10:] if line.startswith("          ") else line for line in patched_java.splitlines()]
-          main_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          main_path.write_text(patched_java.lstrip("\n"), encoding="utf-8")
           print("Patched", main_path)
           PY
 

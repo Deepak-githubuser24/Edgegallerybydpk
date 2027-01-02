@@ -2,6 +2,7 @@ import { Camera, Loader2, Send, Upload, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { SAMPLE_MEDIA_ITEMS } from "../data/catalog";
 import type { InferenceMetrics, ThinkingLevel } from "../types/gallery";
+import { isCapacitorNativeApp, safeParseJsonResponse } from "../utils/apiClient";
 import { formatDurationMs } from "../utils/galleryLogic";
 import { FormattedText } from "./FormattedText";
 
@@ -97,6 +98,11 @@ export function AskImageView({
     const entryId = `vis-${Date.now()}`;
 
     try {
+      if (isCapacitorNativeApp()) {
+        throw new Error(
+          "Ask Image needs the online vision server and is unavailable inside the standalone offline APK.",
+        );
+      }
       const base64 = uploadedDataUrl ? uploadedDataUrl.split(",")[1] : undefined;
       const res = await fetch("/api/vision", {
         method: "POST",
@@ -110,12 +116,12 @@ export function AskImageView({
           thinkingLevel: defaultThinkingLevel,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeParseJsonResponse<{
         text?: string;
         thought?: string;
         metrics?: InferenceMetrics;
         error?: string;
-      };
+      }>(res, "Image analysis requires an active internet connection and vision server.");
       if (!res.ok) {
         throw new Error(data.error || `Request failed (${res.status})`);
       }

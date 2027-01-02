@@ -23,6 +23,7 @@ import type {
   TutorQuizQuestion,
   VoiceStudyMode,
 } from "../types/tutor";
+import { registerBackHandler } from "../utils/backNavigation";
 import {
   getLocalizedText,
   getSecondaryExamText,
@@ -99,6 +100,15 @@ export function VoiceStudyOrbModal({
   onClose,
 }: VoiceStudyOrbModalProps) {
   const activeSpeed: 0.75 | 1.0 | 1.25 = speechRate ?? speech.speechRate ?? 1.0;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    if (!open) return;
+    return registerBackHandler(() => {
+      onCloseRef.current();
+      return true;
+    });
+  }, [open]);
   const cycleSpeed = () => {
     const next: 0.75 | 1.0 | 1.25 =
       activeSpeed === 0.75 ? 1.0 : activeSpeed === 1.0 ? 1.25 : 0.75;

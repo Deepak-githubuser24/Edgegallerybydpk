@@ -4,10 +4,12 @@
  */
 
 import { Menu, Moon, Settings, Sun } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_SETTINGS, GALLERY_TASKS, MODEL_ALLOWLIST } from "./data/catalog";
 import type { AppSettings, TaskId } from "./types/gallery";
 import type { TutorHandoffPayload } from "./types/tutor";
+import { isCapacitorNativeApp } from "./utils/apiClient";
+import { dispatchBackNavigation, registerBackHandler } from "./utils/backNavigation";
 import { loadStoredJson, saveStoredJson } from "./utils/galleryLogic";
 import { AgentSkillsView } from "./components/AgentSkillsView";
 import { AiChatView } from "./components/AiChatView";
@@ -44,12 +46,71 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() =>
     loadStoredJson<AppSettings>(SETTINGS_KEY, DEFAULT_SETTINGS),
   );
-  const [activeTask, setActiveTask] = useState<TaskId>("home");
+  const [activeTask, setActiveTaskState] = useState<TaskId>("home");
+  const [taskHistory, setTaskHistory] = useState<TaskId[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [resetToken, setResetToken] = useState(0);
   const [modelSelectToken, setModelSelectToken] = useState(0);
   const [tutorHandoff, setTutorHandoff] = useState<TutorHandoffPayload | null>(null);
+
+  const activeTaskRef = useRef<TaskId>(activeTask);
+  activeTaskRef.current = activeTask;
+  const taskHistoryRef = useRef<TaskId[]>(taskHistory);
+  taskHistoryRef.current = taskHistory;
+  const mobileMenuOpenRef = useRef(mobileMenuOpen);
+  mobileMenuOpenRef.current = mobileMenuOpen;
+  const settingsOpenRef = useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
+
+  const setActiveTask = useCallback((next: TaskId) => {
+    setActiveTaskState((prev) => {
+      if (prev === next) return prev;
+      if (next === "home") {
+        setTaskHistory([]);
+      } else {
+        setTaskHistory((hist) => [...hist.slice(-8), prev]);
+      }
+      return next;
+    });
+  }, []);
+
+  const navigateBack = useCallback(() => {
+    const hist = taskHistoryRef.current;
+    if (hist.length > 0) {
+      const target = hist[hist.length - 1];
+      setTaskHistory((prev) => prev.slice(0, -1));
+      setActiveTaskState(target);
+      return;
+    }
+    setActiveTaskState("home");
+  }, []);
+
+  useEffect(() => {
+    const win = window as Window & { __appHandleBack?: () => boolean };
+    win.__appHandleBack = dispatchBackNavigation;
+    const unregister = registerBackHandler(() => {
+      if (settingsOpenRef.current) {
+        setSettingsOpen(false);
+        return true;
+      }
+      if (mobileMenuOpenRef.current) {
+        setMobileMenuOpen(false);
+        return true;
+      }
+      if (activeTaskRef.current !== "home") {
+        navigateBack();
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      unregister();
+      if (win.__appHandleBack === dispatchBackNavigation) {
+        delete win.__appHandleBack;
+      }
+    };
+  }, [navigateBack]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -81,11 +142,7 @@ export default function App() {
     MODEL_ALLOWLIST.find((m) => m.id === settings.activeModelId) ?? MODEL_ALLOWLIST[0];
   const defaultChatModel = getActiveModelRuntime(settings.activeModelId);
   const headerTitle = getHeaderTitle(activeTask);
-  const isCapacitorNative =
-    typeof window !== "undefined" &&
-    Boolean(
-      (window as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.(),
-    );
+  const isCapacitorNative = isCapacitorNativeApp();
 
   return (
     <div className="flex h-dvh overflow-hidden bg-[#F6F8FB] text-[#111827] dark:bg-[#0D1117] dark:text-[#E6EDF3]">
@@ -192,7 +249,7 @@ export default function App() {
               modelSelectToken={modelSelectToken}
               tutorHandoff={tutorHandoff}
               onConsumeTutorHandoff={() => setTutorHandoff(null)}
-              onBack={() => setActiveTask("home")}
+              onBack={navigateBack}
             />
           )}
           {activeTask === "ask-image" && (

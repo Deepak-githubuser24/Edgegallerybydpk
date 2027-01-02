@@ -6,6 +6,7 @@ import {
   sanitizeChatTurns,
   stripThinkBlocks,
   trimHistoryByTokenBudget,
+  shouldDisablePromptCache,
 } from "../utils/offlineModels";
 import type { InferenceMetrics, ThinkingLevel } from "../types/gallery";
 
@@ -222,6 +223,16 @@ export async function streamCpuOfflineChat(
     const baseTurns = opts.isContinuation
       ? messages.slice(-1)
       : trimHistoryByTokenBudget(messages, chatConfig.historyTokenBudget);
+    const wasHistoryTrimmed = baseTurns.length < messages.length;
+    const disableCache = shouldDisablePromptCache(
+      messages.length,
+      baseTurns.length,
+      chatConfig.cachePrompt,
+    );
+    const effectiveRepeatPenalty = wasHistoryTrimmed
+      ? Math.max(chatConfig.penaltyRepeat, 1.16)
+      : chatConfig.penaltyRepeat;
+
     let recentMessages = sanitizeChatTurns(baseTurns);
     if (recentMessages.length === 0) {
       const lastNonEmpty = [...messages].reverse().find((m) => m.text.trim().length > 0);
@@ -254,8 +265,8 @@ export async function streamCpuOfflineChat(
       temperature: chatConfig.temperature,
       top_p: chatConfig.topP,
       top_k: chatConfig.topK,
-      penalty_repeat: chatConfig.penaltyRepeat,
-      cache_prompt: chatConfig.cachePrompt,
+      penalty_repeat: effectiveRepeatPenalty,
+      cache_prompt: !disableCache,
       ...(chatConfig.chatTemplateKwargs
         ? { chat_template_kwargs: chatConfig.chatTemplateKwargs }
         : {}),
