@@ -65,6 +65,7 @@ import {
   updateConceptMastery,
   validateCurriculumPack,
 } from "../utils/tutorEngine";
+import { InteractiveConceptLab } from "./InteractiveConceptLab";
 import { VoiceStudyOrbModal } from "./VoiceStudyOrbModal";
 
 const TUTOR_STORAGE_KEY = "edge-gallery-tutor-progress-v1";
@@ -169,6 +170,12 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
   useEffect(() => {
     setSpeechRateFn(speechRate);
   }, [setSpeechRateFn, speechRate]);
+
+  const topRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const scroller = topRef.current?.closest("main");
+    if (scroller) scroller.scrollTop = 0;
+  }, [subView, activeChapterId]);
 
   const merged = useMemo(
     () => mergeAllCurriculumPacks([STARTER_SCIENCE_PACK, STARTER_MATHS_PACK], store.customPacks),
@@ -518,7 +525,7 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
   const currentQuestion = quizQuestions[quizIdx];
 
   return (
-    <div className="mx-auto max-w-[1180px] space-y-6 px-4 py-5 sm:px-8 sm:py-7">
+    <div ref={topRef} className="mx-auto max-w-[1180px] space-y-6 px-4 py-5 sm:px-8 sm:py-7">
       {/* Top Contextual Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
@@ -1136,6 +1143,8 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
             </div>
           </div>
 
+          <InteractiveConceptLab chapterId={activeChapter.id} language={language} />
+
           <div className="grid gap-4 lg:grid-cols-2">
             {activeChapter.concepts.map((concept, idx) => {
               const mState = store.mastery[concept.id];
@@ -1235,7 +1244,7 @@ export function StudyTutorView({ onAskAiTutor }: StudyTutorViewProps) {
                 {flashcardQueue.length === 0 ? "All caught up for now!" : "Review session complete!"}
               </h2>
               <p className="mt-1.5 text-sm text-[#6B7280] dark:text-[#8B949E]">
-                FSRS scheduled your cards so you review each concept right before you forget it.
+                Powered by official FSRS-6 (ts-fsrs) so you review each concept right before you forget it.
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-2.5">
                 <button

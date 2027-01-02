@@ -1,3 +1,11 @@
+import {
+  createEmptyCard,
+  fsrs,
+  Rating,
+  State,
+  type Card as TsFsrsCard,
+  type Grade,
+} from "ts-fsrs";
 import type {
   BilingualText,
   ConceptMasteryState,
@@ -85,28 +93,53 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function initialStabilityForRating(rating: FsrsRating): number {
-  switch (rating) {
-    case 1:
-      return 0.4; // ~10 hours in stability scale, due in 10 min for relearning
-    case 2:
-      return 1.2;
-    case 3:
-      return 3.0;
-    case 4:
-      return 6.5;
+const OFFICIAL_FSRS = fsrs({
+  enable_fuzz: false,
+  enable_short_term: true,
+});
+
+function toTsFsrsState(state: FsrsCardProgress["state"]): State {
+  switch (state) {
+    case "learning":
+      return State.Learning;
+    case "review":
+      return State.Review;
+    case "relearning":
+      return State.Relearning;
+    default:
+      return State.New;
   }
 }
 
-function initialDifficultyForRating(rating: FsrsRating): number {
-  // Rating 1 (Again) starts harder (~7.2); Rating 4 (Easy) starts lighter (~3.2)
-  return clamp(7.2 - (rating - 1) * 1.33, 1.0, 10.0);
+function fromTsFsrsState(state: State): FsrsCardProgress["state"] {
+  switch (state) {
+    case State.Learning:
+      return "learning";
+    case State.Review:
+      return "review";
+    case State.Relearning:
+      return "relearning";
+    default:
+      return "new";
+  }
+}
+
+function toTsFsrsRating(rating: FsrsRating): Grade {
+  switch (rating) {
+    case 1:
+      return Rating.Again;
+    case 2:
+      return Rating.Hard;
+    case 3:
+      return Rating.Good;
+    case 4:
+      return Rating.Easy;
+  }
 }
 
 /**
- * Deterministic, pure TypeScript FSRS-inspired scheduler.
- * Models difficulty (1..10), stability (days until 90% retrievability), and lapses
- * with zero runtime dependencies and instant execution on budget phones.
+ * Official FSRS-6 spaced repetition scheduler powered by `open-spaced-repetition/ts-fsrs` (MIT).
+ * Seamlessly migrates existing v1 stored cards and executes in <1 ms completely offline.
  */
 export function scheduleFsrsCard(
   existing: FsrsCardProgress | undefined,
@@ -114,97 +147,44 @@ export function scheduleFsrsCard(
   now = Date.now(),
   cardId = existing?.cardId ?? "",
 ): FsrsCardProgress {
-  const prev = existing ?? createInitialFsrsCard(cardId, now);
+  const reviewDate = new Date(now);
+  const resolvedId = existing?.cardId || cardId;
+
+  let inputCard: TsFsrsCard;
+  if (!existing || existing.state === "new" || existing.reps === 0) {
+    inputCard = createEmptyCard(reviewDate);
+  } else {
+    inputCard = {
+      due: new Date(existing.due),
+      stability: Math.max(0.01, existing.stability || 0.4),
+      difficulty: clamp(existing.difficulty || 5.0, 1.0, 10.0),
+      scheduled_days: Math.max(0, existing.scheduledDays || 0),
+      reps: Math.max(0, existing.reps || 0),
+      lapses: Math.max(0, existing.lapses || 0),
+      learning_steps: Math.max(0, existing.learningSteps ?? 0),
+      state: toTsFsrsState(existing.state),
+      last_review: existing.lastReview ? new Date(existing.lastReview) : undefined,
+    };
+  }
+
+  const outcome = OFFICIAL_FSRS.repeat(inputCard, reviewDate)[toTsFsrsRating(rating)].card;
   const elapsedDays =
-    prev.lastReview && now > prev.lastReview ? (now - prev.lastReview) / MS_PER_DAY : 0;
-
-  if (prev.state === "new" || prev.reps === 0) {
-    const stability = initialStabilityForRating(rating);
-    const difficulty = initialDifficultyForRating(rating);
-
-    if (rating === 1) {
-      return {
-        ...prev,
-        cardId: prev.cardId || cardId,
-        due: now + 10 * MS_PER_MINUTE,
-        stability,
-        difficulty,
-        elapsedDays: 0,
-        scheduledDays: 0,
-        reps: 1,
-        lapses: prev.lapses,
-        state: "learning",
-        lastReview: now,
-      };
-    }
-
-    const scheduledDays = Math.max(1, Math.round(rating === 2 ? 1 : rating === 3 ? 3 : 6));
-    return {
-      ...prev,
-      cardId: prev.cardId || cardId,
-      due: now + scheduledDays * MS_PER_DAY,
-      stability,
-      difficulty,
-      elapsedDays: 0,
-      scheduledDays,
-      reps: 1,
-      lapses: prev.lapses,
-      state: rating === 2 ? "learning" : "review",
-      lastReview: now,
-    };
-  }
-
-  // Subsequent reviews
-  const retrievability =
-    prev.stability > 0 ? Math.pow(1 + elapsedDays / (9 * prev.stability), -1) : 0.9;
-  const difficultyDelta = (3 - rating) * 0.65;
-  const nextDifficulty = clamp(prev.difficulty + difficultyDelta, 1.0, 10.0);
-
-  if (rating === 1) {
-    const nextStability = clamp(prev.stability * 0.35, 0.3, 365);
-    return {
-      ...prev,
-      due: now + 10 * MS_PER_MINUTE,
-      stability: Math.round(nextStability * 100) / 100,
-      difficulty: Math.round(nextDifficulty * 100) / 100,
-      elapsedDays: Math.round(elapsedDays * 100) / 100,
-      scheduledDays: 0,
-      reps: prev.reps + 1,
-      lapses: prev.lapses + 1,
-      state: "relearning",
-      lastReview: now,
-    };
-  }
-
-  const baseGrowth = rating === 2 ? 1.2 : rating === 3 ? 2.15 : 3.05;
-  const difficultyFactor = 1 + (10 - nextDifficulty) * 0.08;
-  const lapseBoost = 1 + (1 - retrievability) * 0.6;
-  const rawStability = Math.max(1, prev.stability) * baseGrowth * difficultyFactor * 0.72 * lapseBoost;
-  const nextStability = clamp(rawStability, 0.8, 365);
-
-  let scheduledDays = Math.max(1, Math.round(nextStability));
-  if (rating === 2 && scheduledDays <= prev.scheduledDays && prev.scheduledDays >= 1) {
-    scheduledDays = Math.max(1, Math.round(prev.scheduledDays * 1.2));
-  } else if (rating === 3 && prev.scheduledDays >= 1) {
-    scheduledDays = Math.max(prev.scheduledDays + 1, scheduledDays);
-  } else if (rating === 4 && prev.scheduledDays >= 1) {
-    scheduledDays = Math.max(Math.round(prev.scheduledDays * 1.5) + 1, scheduledDays);
-  }
-
-  // Enforce strict monotonicity across Hard < Good < Easy visually when previewed
-  scheduledDays = Math.min(365, scheduledDays);
+    existing?.lastReview && now > existing.lastReview
+      ? Math.round(((now - existing.lastReview) / MS_PER_DAY) * 100) / 100
+      : 0;
 
   return {
-    ...prev,
-    due: now + scheduledDays * MS_PER_DAY,
-    stability: Math.round(nextStability * 100) / 100,
-    difficulty: Math.round(nextDifficulty * 100) / 100,
-    elapsedDays: Math.round(elapsedDays * 100) / 100,
-    scheduledDays,
-    reps: prev.reps + 1,
-    lapses: prev.lapses,
-    state: "review",
-    lastReview: now,
+    cardId: resolvedId,
+    due: outcome.due.getTime(),
+    stability: Math.round(outcome.stability * 100) / 100,
+    difficulty: Math.round(outcome.difficulty * 100) / 100,
+    elapsedDays,
+    scheduledDays: outcome.scheduled_days,
+    reps: outcome.reps,
+    lapses: outcome.lapses,
+    learningSteps: outcome.learning_steps,
+    state: fromTsFsrsState(outcome.state),
+    lastReview: outcome.last_review ? outcome.last_review.getTime() : now,
   };
 }
 

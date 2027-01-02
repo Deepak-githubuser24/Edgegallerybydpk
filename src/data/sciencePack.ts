@@ -292,7 +292,7 @@ export const STARTER_SCIENCE_PACK: CurriculumPack = {
           chapterId: "electricity-circuits",
           title: {
             en: "Conductors & Insulators",
-            ta: "மின்கடத்திகள் மற்றும் மின்னும் கடத்தாப்பொருட்கள்",
+            ta: "மின்கடத்திகள் மற்றும் கடத்தாப்பொருட்கள்",
           },
           summary: {
             en: "Conductors like copper, iron, and salt water let electricity pass easily. Insulators like rubber, dry wood, and plastic block current and protect us.",

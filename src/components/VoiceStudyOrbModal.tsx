@@ -31,6 +31,7 @@ import {
   matchLessonCommand,
   matchQuizOptionCommand,
 } from "../utils/tutorEngine";
+import { transliterateTanglishToTamil } from "../utils/tanglishTranslit";
 
 interface VoiceSpeechAdapter {
   isSpeaking: boolean;
@@ -714,12 +715,12 @@ export function VoiceStudyOrbModal({
 
         {/* Mode-specific thumb action buttons */}
         {!sessionDone && mode === "lesson" && currentConcept && (
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+          <div className="mt-4 grid w-full max-w-md grid-cols-2 gap-2 sm:flex sm:w-auto sm:max-w-none sm:items-center sm:justify-center">
             <button
               type="button"
               onClick={() => setLessonIndex((i) => Math.max(0, i - 1))}
               disabled={lessonIndex === 0}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3.5 text-xs font-medium text-white disabled:opacity-35"
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3.5 text-xs font-medium text-white disabled:opacity-35"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Back</span>
@@ -729,7 +730,7 @@ export function VoiceStudyOrbModal({
               onClick={() =>
                 void speakAndThenListen(getLocalizedText(currentConcept.analogy, language), true)
               }
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3.5 text-xs font-medium text-white"
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3.5 text-xs font-medium text-white"
             >
               <Lightbulb className="h-4 w-4 text-amber-300" />
               <span>Example</span>
@@ -745,7 +746,7 @@ export function VoiceStudyOrbModal({
                     : `"${currentConcept.title.ta}" (${currentConcept.title.en}) என்பதை எளிய Tanglish-ல் வீட்டு எடுத்துக்காட்டுடன் விளக்கு.`,
                 );
               }}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3.5 text-xs font-medium text-white"
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3.5 text-xs font-medium text-white"
             >
               <MessageSquare className="h-4 w-4 text-sky-300" />
               <span>Ask Tutor</span>
@@ -756,7 +757,7 @@ export function VoiceStudyOrbModal({
                 if (lessonIndex + 1 < concepts.length) setLessonIndex((i) => i + 1);
                 else setSessionDone(true);
               }}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#1A73E8] px-4 text-xs font-medium text-white hover:bg-[#1557B0]"
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#1A73E8] px-4 text-xs font-medium text-white hover:bg-[#1557B0]"
             >
               <span>Next</span>
               <ArrowRight className="h-4 w-4" />
@@ -862,6 +863,23 @@ export function VoiceStudyOrbModal({
 
       {/* Bottom voice control & Tanglish typed command bar */}
       <footer className="safe-pb shrink-0 border-t border-white/10 bg-[#070C16] px-4 py-3.5 sm:px-6">
+        {manualDraft.trim().length >= 2 && transliterateTanglishToTamil(manualDraft) && (
+          <div className="mx-auto mb-2 flex max-w-lg items-center justify-between gap-2 rounded-lg bg-white/8 px-3 py-1.5 text-xs text-sky-200">
+            <span className="truncate">
+              தமிழ்: <strong className="font-medium text-white">{transliterateTanglishToTamil(manualDraft)}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const ta = transliterateTanglishToTamil(manualDraft);
+                if (ta) setManualDraft(ta);
+              }}
+              className="shrink-0 font-medium text-sky-300 hover:text-white"
+            >
+              Use
+            </button>
+          </div>
+        )}
         <div className="mx-auto flex max-w-lg items-center gap-2">
           <form onSubmit={handleManualSubmit} className="flex min-w-0 flex-1 items-center rounded-xl border border-white/15 bg-white/6 px-3">
             <input

@@ -77,6 +77,7 @@ export interface FsrsCardProgress {
   scheduledDays: number;
   reps: number;
   lapses: number;
+  learningSteps?: number;
   state: FsrsState;
   lastReview?: number;
 }

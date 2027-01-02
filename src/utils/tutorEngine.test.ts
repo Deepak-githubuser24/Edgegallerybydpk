@@ -27,6 +27,7 @@ import {
   updateConceptMastery,
   validateCurriculumPack,
 } from "./tutorEngine";
+import { hasGlossaryMatch, transliterateTanglishToTamil } from "./tanglishTranslit";
 
 const NOW = 1_750_000_000_000;
 
@@ -51,7 +52,7 @@ test("STARTER_SCIENCE_PACK passes validation and has rich bilingual concepts, ca
   }
 });
 
-test("FSRS scheduling produces monotonic intervals and resets cleanly on lapse (Again)", () => {
+test("ts-fsrs v6 scheduling produces monotonic intervals, migrates legacy cards, and lapses cleanly", () => {
   const d1 = scheduleFsrsCard(undefined, 1, NOW, "card-1").due;
   const d2 = scheduleFsrsCard(undefined, 2, NOW, "card-1").due;
   const d3 = scheduleFsrsCard(undefined, 3, NOW, "card-1").due;
@@ -62,18 +63,62 @@ test("FSRS scheduling produces monotonic intervals and resets cleanly on lapse (
 
   const labels = previewFsrsIntervals(undefined, "card-1", NOW);
   assert.ok(labels[1].includes("min"));
+  assert.ok(labels[3].includes("min"));
   assert.ok(labels[4].includes("d"));
 
-  const good1 = scheduleFsrsCard(undefined, 3, NOW, "card-1");
-  assert.equal(good1.reps, 1);
-  assert.equal(good1.lapses, 0);
-  const good2 = scheduleFsrsCard(good1, 3, NOW + good1.scheduledDays * 86_400_000, "card-1");
-  assert.ok(good2.scheduledDays >= good1.scheduledDays);
+  // First Easy graduates directly to Review with multi-day interval; subsequent Good grows it
+  const easy1 = scheduleFsrsCard(undefined, 4, NOW, "card-1");
+  assert.equal(easy1.reps, 1);
+  assert.equal(easy1.lapses, 0);
+  assert.equal(easy1.state, "review");
+  assert.ok(easy1.scheduledDays >= 1);
 
-  const lapsed = scheduleFsrsCard(good2, 1, NOW + 5 * 86_400_000, "card-1");
+  const goodAfterEasy = scheduleFsrsCard(easy1, 3, NOW + easy1.scheduledDays * 86_400_000, "card-1");
+  assert.equal(goodAfterEasy.state, "review");
+  assert.ok(goodAfterEasy.scheduledDays > easy1.scheduledDays);
+
+  // Lapse (Again on a review card) moves to relearning and increments lapses
+  const lapsed = scheduleFsrsCard(goodAfterEasy, 1, NOW + (easy1.scheduledDays + 5) * 86_400_000, "card-1");
   assert.equal(lapsed.lapses, 1);
   assert.equal(lapsed.state, "relearning");
-  assert.ok(lapsed.due - (NOW + 5 * 86_400_000) < 3_600_000);
+  assert.ok(lapsed.due - (NOW + (easy1.scheduledDays + 5) * 86_400_000) < 3_600_000);
+
+  // Legacy v1 card without learningSteps migrates cleanly
+  const legacyCard = {
+    cardId: "legacy-1",
+    due: NOW,
+    stability: 4.5,
+    difficulty: 5.2,
+    elapsedDays: 2,
+    scheduledDays: 4,
+    reps: 2,
+    lapses: 0,
+    state: "review" as const,
+    lastReview: NOW - 4 * 86_400_000,
+  };
+  const migrated = scheduleFsrsCard(legacyCard, 3, NOW, "legacy-1");
+  assert.equal(migrated.reps, 3);
+  assert.equal(migrated.state, "review");
+  assert.ok(migrated.scheduledDays >= 4);
+  assert.equal(typeof migrated.learningSteps, "number");
+});
+
+test("offline Tanglish -> Tamil transliterator resolves glossary words, phonetic fallback, and skips MCQ codes", () => {
+  assert.equal(transliterateTanglishToTamil("sutralavu"), "சுற்றளவு");
+  assert.equal(transliterateTanglishToTamil("thidam"), "திடம்");
+  assert.equal(transliterateTanglishToTamil("pathil"), "பதில்");
+  assert.equal(transliterateTanglishToTamil("vanakkam"), "வணக்கம்");
+  assert.equal(hasGlossaryMatch("sutralavu"), true);
+  assert.equal(hasGlossaryMatch("kavi"), false);
+
+  // Phonetic fallback produces Tamil script for unseen Tanglish word
+  const phonetic = transliterateTanglishToTamil("kavi");
+  assert.ok(phonetic && /[\u0B80-\u0BFF]/.test(phonetic));
+
+  // Skips single letters and bare option commands
+  assert.equal(transliterateTanglishToTamil("A"), null);
+  assert.equal(transliterateTanglishToTamil("option B"), null);
+  assert.equal(transliterateTanglishToTamil("பதில்"), null);
 });
 
 test("BKT mastery rises on correct answers, drops on wrong answers, and flags weak vs mastered", () => {
