@@ -18,6 +18,11 @@ import {
   type PiperTamilVoiceId,
 } from "../utils/piperTts";
 import { sanitizeVoiceTranscript } from "../utils/tinyAsr";
+import {
+  hasAndroidNativeTts,
+  speakChunksWithAndroidTts,
+  stopAndroidNativeTts,
+} from "../utils/androidTts";
 
 interface BrowserSpeechRecognitionResult {
   readonly 0: { readonly transcript: string };
@@ -64,6 +69,7 @@ export function useTutorSpeech() {
       }
       audioRef.current = null;
     }
+    stopAndroidNativeTts();
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
         window.speechSynthesis.cancel();
@@ -132,7 +138,17 @@ export function useTutorSpeech() {
   }, []);
 
   const speakWithDeviceTts = useCallback(
-    (text: string, lang: ChatLanguage, runId: number, rate: number): Promise<boolean> => {
+    async (text: string, lang: ChatLanguage, runId: number, rate: number): Promise<boolean> => {
+      if (hasAndroidNativeTts()) {
+        const res = await speakChunksWithAndroidTts(
+          text,
+          lang,
+          (lang === "ta" ? 0.94 : 0.98) * rate,
+          () => runId !== runIdRef.current,
+        );
+        if (res === "ok") return true;
+        if (res === "cancelled") return false;
+      }
       return new Promise((resolve) => {
         if (typeof window === "undefined" || !("speechSynthesis" in window)) {
           resolve(false);

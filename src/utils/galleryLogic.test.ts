@@ -1,5 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { buildOcrAugmentedPrompt } from "../services/offlineOcr";
+import {
+  __testDispatchAndroidTtsDone,
+  hasAndroidNativeTts,
+  stopAndroidNativeTts,
+} from "./androidTts";
 import {
   applyMobileActions,
   deriveThreadTitle,
@@ -526,4 +532,30 @@ test("shouldDisablePromptCache, backNavigation LIFO stack, and safeParseJsonResp
   assert.deepEqual(await safeParseJsonResponse<{ ok: boolean }>(jsonRes, "err"), { ok: true });
 });
 
+test("buildOcrAugmentedPrompt formats English/Tamil image prompts and Android TTS guard is safe without bridge", () => {
+  const enPrompt = buildOcrAugmentedPrompt(
+    "Started by you. Accelerated with Google.",
+    "What is the image about?",
+    "en",
+  );
+  assert.match(enPrompt, /Accelerated with Google/);
+  assert.match(enPrompt, /What is the image about\?/);
 
+  const taPrompt = buildOcrAugmentedPrompt(
+    "ஒளிச்சேர்க்கை",
+    "இதை விளக்கவும்",
+    "ta",
+  );
+  assert.match(taPrompt, /ஒளிச்சேர்க்கை/);
+  assert.match(taPrompt, /தமிழில்/);
+
+  // Long OCR text is bounded so Gemma-3-1B context never overflows
+  const longText = "A".repeat(2500);
+  const clipped = buildOcrAugmentedPrompt(longText, "Summarize", "en");
+  assert.ok(clipped.length < 1650);
+
+  // Without a native Android bridge attached, helpers safely return false/no-op
+  assert.equal(hasAndroidNativeTts(), false);
+  assert.doesNotThrow(() => stopAndroidNativeTts());
+  assert.equal(__testDispatchAndroidTtsDone("nonexistent", true), false);
+});

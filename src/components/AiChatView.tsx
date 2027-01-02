@@ -72,6 +72,12 @@ import {
   stripContinuationOverlap,
 } from "../utils/offlineModels";
 import { isCapacitorNativeApp, safeParseJsonResponse } from "../utils/apiClient";
+import {
+  hasAndroidNativeTts,
+  speakChunksWithAndroidTts,
+  stopAndroidNativeTts,
+} from "../utils/androidTts";
+import { buildOcrAugmentedPrompt, extractTextFromImage } from "../services/offlineOcr";
 import { registerBackHandler } from "../utils/backNavigation";
 import { ChatSettingsPanel } from "./ChatSettingsPanel";
 import { FormattedText } from "./FormattedText";
@@ -333,6 +339,7 @@ export function AiChatView({
       audioRef.current?.pause();
       recognitionRef.current?.stop();
       void tinyAsrSessionRef.current?.stop();
+      stopAndroidNativeTts();
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
@@ -454,8 +461,12 @@ export function AiChatView({
     return () => window.clearInterval(id);
   }, [voiceChatActive, voiceChatPhase]);
 
-  // Check whether the device has a local SpeechSynthesis voice for the active language
+  // Check whether the device has native Android TTS or a local SpeechSynthesis voice
   useEffect(() => {
+    if (hasAndroidNativeTts()) {
+      setHasLocalTtsVoice(true);
+      return;
+    }
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
       setHasLocalTtsVoice(false);
       return;
@@ -524,6 +535,7 @@ export function AiChatView({
     setShowHistory(false);
     setTtsVisible(false);
     audioRef.current?.pause();
+    stopAndroidNativeTts();
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
@@ -589,6 +601,22 @@ export function AiChatView({
     rate: number,
     runId: number,
   ): Promise<"ok" | "error" | "cancelled"> => {
+    // Prefer Android's native TextToSpeech bridge inside the APK because WebView's
+    // window.speechSynthesis is frequently silent/disabled on OEM Android builds.
+    if (hasAndroidNativeTts()) {
+      const nativeRes = await speakChunksWithAndroidTts(
+        rawText,
+        lang,
+        rate,
+        () => ttsRunIdRef.current !== runId,
+        () => setTtsPlaying(true),
+      );
+      if (nativeRes === "ok" || nativeRes === "cancelled") {
+        return nativeRes;
+      }
+      // If native TTS reports missing data (e.g., missing Tamil pack), fall through to WebView TTS.
+    }
+
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return "error";
     const synth = window.speechSynthesis;
     const chunks = splitTextIntoSpeechChunks(rawText, 170);
@@ -809,13 +837,15 @@ export function AiChatView({
             }
           }
 
-          if (typeof window !== "undefined" && "speechSynthesis" in window) {
-            const voices = await loadBrowserVoices();
-            // On Android WebView, localService may be false or getVoices() may return []
-            // even though the system TTS engine speaks en-IN/ta-IN natively.
+          if (hasAndroidNativeTts() || (typeof window !== "undefined" && "speechSynthesis" in window)) {
             const matchedVoice =
-              pickSpeechVoice(voices, activeLanguage, { requireLocal: isBrowserOffline }) ??
-              pickSpeechVoice(voices, activeLanguage);
+              !hasAndroidNativeTts() && typeof window !== "undefined" && "speechSynthesis" in window
+                ? await loadBrowserVoices().then(
+                    (voices) =>
+                      pickSpeechVoice(voices, activeLanguage, { requireLocal: isBrowserOffline }) ??
+                      pickSpeechVoice(voices, activeLanguage),
+                  )
+                : undefined;
             const res = await speakChunksLocally(
               item.text,
               activeLanguage,
@@ -953,12 +983,17 @@ export function AiChatView({
       // Fall through to device / server TTS if Piper encounters a runtime error
     }
 
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      const voices = await loadBrowserVoices();
-      const matchedVoice =
-        pickSpeechVoice(voices, activeLanguage, { requireLocal: isBrowserOffline }) ??
-        pickSpeechVoice(voices, activeLanguage);
-      setHasLocalTtsVoice(Boolean(matchedVoice) || voices.length === 0);
+    if (hasAndroidNativeTts() || (typeof window !== "undefined" && "speechSynthesis" in window)) {
+      let matchedVoice: SpeechSynthesisVoice | undefined;
+      if (hasAndroidNativeTts()) {
+        setHasLocalTtsVoice(true);
+      } else {
+        const voices = await loadBrowserVoices();
+        matchedVoice =
+          pickSpeechVoice(voices, activeLanguage, { requireLocal: isBrowserOffline }) ??
+          pickSpeechVoice(voices, activeLanguage);
+        setHasLocalTtsVoice(Boolean(matchedVoice) || voices.length === 0);
+      }
 
       const res = await speakChunksLocally(
         targetMsg.text,
@@ -1004,6 +1039,7 @@ export function AiChatView({
     if (audioRef.current) {
       audioRef.current.pause();
     }
+    stopAndroidNativeTts();
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
@@ -1088,13 +1124,18 @@ export function AiChatView({
       if (piperResult === "cancelled") return;
     }
 
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      const voices = await loadBrowserVoices();
-      const matchedVoice =
-        pickSpeechVoice(voices, activeLanguage, { requireLocal: isBrowserOffline }) ??
-        pickSpeechVoice(voices, activeLanguage);
-      if (voices.length > 0) {
-        setHasLocalTtsVoice(Boolean(matchedVoice));
+    if (hasAndroidNativeTts() || (typeof window !== "undefined" && "speechSynthesis" in window)) {
+      let matchedVoice: SpeechSynthesisVoice | undefined;
+      if (hasAndroidNativeTts()) {
+        setHasLocalTtsVoice(true);
+      } else {
+        const voices = await loadBrowserVoices();
+        matchedVoice =
+          pickSpeechVoice(voices, activeLanguage, { requireLocal: isBrowserOffline }) ??
+          pickSpeechVoice(voices, activeLanguage);
+        if (voices.length > 0) {
+          setHasLocalTtsVoice(Boolean(matchedVoice));
+        }
       }
 
       setTtsError(null);
@@ -1360,6 +1401,7 @@ export function AiChatView({
   const stopSpeakingAndResume = () => {
     ttsRunIdRef.current++;
     audioRef.current?.pause();
+    stopAndroidNativeTts();
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
@@ -1420,6 +1462,7 @@ export function AiChatView({
   const togglePlayPause = () => {
     if (ttsPlaying) {
       audioRef.current?.pause();
+      stopAndroidNativeTts();
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
@@ -1768,9 +1811,97 @@ export function AiChatView({
 
     setTimeout(scrollToBottom, 40);
 
-    // If image attached, explain clearly in offline/APK mode; otherwise route through /api/vision
+    let effectiveUserPrompt = userMsg.text;
+    let ocrReadMeta: { chars: number; lang: string; text: string } | null = null;
+
+    // If an image is attached:
+    // - On web with cloud vision server: use /api/vision
+    // - On offline/APK/text-only local CPU models: extract text with on-device OCR (Tesseract.js)
+    //   and pass it straight to the local LLM so screenshots, notes & textbook pages actually work!
     if (sentImage) {
-      if (isOfflineMode || isCpuOfflineMode || isCapacitorNativeApp() || isBrowserOffline) {
+      const useOfflineOcr =
+        isOfflineMode || isCpuOfflineMode || isCapacitorNativeApp() || isBrowserOffline;
+      if (!useOfflineOcr) {
+        try {
+          const res = await fetch("/api/vision", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              prompt: userMsg.text,
+              imageBase64: sentImage.dataUrl.split(",")[1],
+              mimeType: sentImage.mime,
+              model: activeThread.model,
+              thinkingLevel: activeThread.thinkingLevel,
+            }),
+          });
+          const data = await safeParseJsonResponse<{
+            text?: string;
+            thought?: string;
+            metrics?: ChatMessage["metrics"];
+            error?: string;
+          }>(
+            res,
+            "Image analysis requires the online server with a vision model and is unavailable in offline mode.",
+          );
+          if (!res.ok) throw new Error(data.error || "Image analysis failed.");
+          updateThread(targetThreadId, (t) => ({
+            ...t,
+            messages: t.messages.map((m) =>
+              m.id === assistantId
+                ? { ...m, text: data.text ?? "", thought: data.thought, metrics: data.metrics }
+                : m,
+            ),
+          }));
+        } catch (err) {
+          updateThread(targetThreadId, (t) => ({
+            ...t,
+            messages: t.messages.map((m) =>
+              m.id === assistantId
+                ? { ...m, error: err instanceof Error ? err.message : "Vision request failed." }
+                : m,
+            ),
+          }));
+        } finally {
+          setStreaming(false);
+        }
+        return;
+      }
+
+      try {
+        const ocrResult = await extractTextFromImage(
+          sentImage.dataUrl,
+          activeLanguage,
+          (status) => setOfflineStatus(status),
+        );
+        if (!ocrResult.text || ocrResult.text.trim().length < 3) {
+          updateThread(targetThreadId, (t) => ({
+            ...t,
+            messages: t.messages.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    error:
+                      "On-device OCR did not find readable text in this image. Try a clearer screenshot/photo with visible text, or use the web version with a vision model for scene/object photos.",
+                  }
+                : m,
+            ),
+          }));
+          setStreaming(false);
+          setOfflineStatus(null);
+          return;
+        }
+        effectiveUserPrompt = buildOcrAugmentedPrompt(
+          ocrResult.text,
+          userMsg.text,
+          activeLanguage,
+        );
+        ocrReadMeta = {
+          chars: ocrResult.text.length,
+          lang: ocrResult.langUsed,
+          text: ocrResult.text,
+        };
+        setOfflineStatus("Text read from image. Generating answer…");
+      } catch (err) {
         updateThread(targetThreadId, (t) => ({
           ...t,
           messages: t.messages.map((m) =>
@@ -1778,64 +1909,43 @@ export function AiChatView({
               ? {
                   ...m,
                   error:
-                    isOfflineMode || isCpuOfflineMode
-                      ? `${selectedModelSpec.displayName} (offline CPU) is text-only and cannot read images. Remove the image to chat offline, or open the web version with a vision model.`
-                      : "Image questions need the online server with a vision model. They are unavailable inside the standalone offline APK.",
+                    err instanceof Error && /fetch|network|load/i.test(err.message)
+                      ? "First-time OCR needs a quick internet connection (~4 MB language pack), then works completely offline. Please connect once and retry."
+                      : `Could not read text from this image: ${err instanceof Error ? err.message : "OCR failed."}`,
                 }
               : m,
           ),
         }));
         setStreaming(false);
+        setOfflineStatus(null);
         return;
       }
-      try {
-        const res = await fetch("/api/vision", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt: userMsg.text,
-            imageBase64: sentImage.dataUrl.split(",")[1],
-            mimeType: sentImage.mime,
-            model: activeThread.model,
-            thinkingLevel: activeThread.thinkingLevel,
-          }),
-        });
-        const data = await safeParseJsonResponse<{
-          text?: string;
-          thought?: string;
-          metrics?: ChatMessage["metrics"];
-          error?: string;
-        }>(
-          res,
-          "Image analysis requires the online server with a vision model and is unavailable in offline mode.",
-        );
-        if (!res.ok) throw new Error(data.error || "Image analysis failed.");
+
+      // If no local offline model is selected (e.g. cloud model inside offline APK),
+      // return the extracted OCR text directly instead of failing!
+      if (!activeThread.offlineModelId && ocrReadMeta) {
+        const ocrText = ocrReadMeta.text;
         updateThread(targetThreadId, (t) => ({
           ...t,
+          updatedAt: Date.now(),
           messages: t.messages.map((m) =>
             m.id === assistantId
-              ? { ...m, text: data.text ?? "", thought: data.thought, metrics: data.metrics }
+              ? {
+                  ...m,
+                  text: `**Text read from image (on-device OCR):**\n\n${ocrText}`,
+                }
               : m,
           ),
         }));
-      } catch (err) {
-        updateThread(targetThreadId, (t) => ({
-          ...t,
-          messages: t.messages.map((m) =>
-            m.id === assistantId
-              ? { ...m, error: err instanceof Error ? err.message : "Vision request failed." }
-              : m,
-          ),
-        }));
-      } finally {
         setStreaming(false);
+        setOfflineStatus(null);
+        return;
       }
-      return;
     }
 
     const historyPayload = sanitizeChatTurns(
-      [...activeThread.messages, userMsg]
-        .filter((m) => !m.error && m.text.trim().length > 0)
+      [...activeThread.messages, { role: "user" as const, text: effectiveUserPrompt }]
+        .filter((m) => m.text.trim().length > 0 && !("error" in m && m.error))
         .map((m) => ({
           role: m.role,
           text: m.text,
@@ -1845,23 +1955,20 @@ export function AiChatView({
     const controller = new AbortController();
     abortRef.current = controller;
 
-    // Route offline WebGPU models locally via @mlc-ai/web-llm (works completely offline once cached)
+    // Route offline WebGPU/CPU models locally (works completely offline once cached)
     if (activeThread.offlineModelId) {
-      if (sentImage) {
+      if (ocrReadMeta) {
         updateThread(targetThreadId, (t) => ({
           ...t,
           messages: t.messages.map((m) =>
             m.id === assistantId
               ? {
                   ...m,
-                  error:
-                    "Offline WebGPU models are text-only. Remove the image or switch to a Cloud Preview model for vision.",
+                  thought: `Read ${ocrReadMeta.chars} characters from the image using on-device OCR (${ocrReadMeta.lang}).`,
                 }
               : m,
           ),
         }));
-        setStreaming(false);
-        return;
       }
 
       const resumeAfterSpeaking = () => {

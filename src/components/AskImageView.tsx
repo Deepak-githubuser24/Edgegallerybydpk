@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { SAMPLE_MEDIA_ITEMS } from "../data/catalog";
 import type { InferenceMetrics, ThinkingLevel } from "../types/gallery";
 import { isCapacitorNativeApp, safeParseJsonResponse } from "../utils/apiClient";
+import { extractTextFromImage } from "../services/offlineOcr";
 import { formatDurationMs } from "../utils/galleryLogic";
 import { FormattedText } from "./FormattedText";
 
@@ -98,10 +99,26 @@ export function AskImageView({
     const entryId = `vis-${Date.now()}`;
 
     try {
-      if (isCapacitorNativeApp()) {
-        throw new Error(
-          "Ask Image needs the online vision server and is unavailable inside the standalone offline APK.",
-        );
+      if (isCapacitorNativeApp() || (typeof navigator !== "undefined" && !navigator.onLine)) {
+        const targetSrc = uploadedDataUrl || selectedSample?.src || "";
+        if (!targetSrc) {
+          throw new Error("Select or upload an image first.");
+        }
+        const ocr = await extractTextFromImage(targetSrc, "en");
+        if (!ocr.text || ocr.text.length < 3) {
+          throw new Error(
+            "On-device OCR found no readable text in this image. Try a clearer document/screenshot, or use the web app with a vision model for scene photos.",
+          );
+        }
+        setAnswers((prev) => [
+          {
+            id: entryId,
+            prompt: q,
+            text: `**Text extracted on-device (OCR, ${ocr.confidence}% confidence):**\n\n${ocr.text}`,
+          },
+          ...prev,
+        ]);
+        return;
       }
       const base64 = uploadedDataUrl ? uploadedDataUrl.split(",")[1] : undefined;
       const res = await fetch("/api/vision", {
