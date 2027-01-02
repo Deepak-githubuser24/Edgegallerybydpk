@@ -21,6 +21,7 @@ import type {
   MobileActionDispatch,
   MobileDeviceState,
 } from "../types/gallery";
+import { isCapacitorNativeApp, safeParseJsonResponse } from "../utils/apiClient";
 import { applyMobileActions, formatDurationMs } from "../utils/galleryLogic";
 
 interface MobileActionsViewProps {
@@ -49,6 +50,22 @@ export function MobileActionsView({ showMetrics }: MobileActionsViewProps) {
     setCommand("");
 
     const id = `act-${Date.now()}`;
+    if (isCapacitorNativeApp() || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      setLog((prev) => [
+        {
+          id,
+          command: cmd,
+          message: "",
+          actions: [],
+          error:
+            "Natural language Mobile Actions require the online server and aren't available offline inside the APK. You can still toggle the preview switches directly.",
+        },
+        ...prev,
+      ]);
+      setLoading(false);
+      return;
+    }
+
     try {
       const res = await fetch("/api/mobile-actions", {
         method: "POST",
@@ -66,12 +83,12 @@ export function MobileActionsView({ showMetrics }: MobileActionsViewProps) {
           },
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeParseJsonResponse<{
         actions?: MobileActionDispatch[];
         message?: string;
         metrics?: InferenceMetrics;
         error?: string;
-      };
+      }>(res, "Online Mobile Actions server is unavailable right now.");
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       const actions = data.actions ?? [];
       setDevice((prev) => applyMobileActions(prev, actions));

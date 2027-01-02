@@ -223,7 +223,13 @@ export default function App() {
 
         <OfflineIndicator />
 
-        <main className="safe-pb flex-1 overflow-y-auto">
+        <main
+          className={`safe-pb min-h-0 flex-1 ${
+            activeTask === "ai-chat" || activeTask === "media-search"
+              ? "overflow-hidden"
+              : "overflow-y-auto"
+          }`}
+        >
           {activeTask === "home" && (
             <HomeGalleryView
               onSelectTask={setActiveTask}

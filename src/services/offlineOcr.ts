@@ -2,15 +2,77 @@ import type { ChatLanguage } from "../types/gallery";
 
 export interface OfflineOcrResult {
   text: string;
+  rawText: string;
   confidence: number;
   durationMs: number;
   langUsed: string;
+  isReadable: boolean;
+  meaningfulWords: number;
+  alphaRatio: number;
+}
+
+export interface OcrQualityCheck {
+  cleanedText: string;
+  isReadable: boolean;
+  meaningfulWords: number;
+  alphaRatio: number;
 }
 
 /**
- * Builds a clean, grounded prompt combining on-device OCR text with the user's
- * question so text-only offline models (like Gemma-3-1B-IT) can read and answer
- * screenshots, textbook pages, notes, and documents without a cloud vision API.
+ * Strips stray ASCII/punctuation noise lines commonly produced by Tesseract when
+ * scanning stylized graphics, dark UI screenshots, curved logos, or photos.
+ */
+export function cleanOcrText(raw: string): string {
+  if (!raw) return "";
+  const lines = raw
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[^\p{L}\p{N}\s.,!?'"():;/%+\-=₹$€]/gu, " ").replace(/\s+/g, " ").trim())
+    .filter((line) => {
+      if (line.length < 2) return false;
+      const lettersAndDigits = (line.match(/[\p{L}\p{N}]/gu) ?? []).length;
+      const nonSpace = line.replace(/\s+/g, "").length;
+      if (nonSpace === 0) return false;
+      return lettersAndDigits / nonSpace >= 0.55;
+    });
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
+ * Guards text-only local models (like Gemma-3-1B-IT) from hallucinating answers
+ * out of garbled low-confidence OCR noise on photos, icons, or multi-script graphics.
+ */
+export function evaluateOcrQuality(rawText: string, confidence: number): OcrQualityCheck {
+  const cleanedText = cleanOcrText(rawText);
+  if (!cleanedText || cleanedText.length < 8) {
+    return { cleanedText, isReadable: false, meaningfulWords: 0, alphaRatio: 0 };
+  }
+  const nonSpace = cleanedText.replace(/\s+/g, "");
+  const alphaChars = (nonSpace.match(/[\p{L}\p{N}]/gu) ?? []).length;
+  const alphaRatio = nonSpace.length > 0 ? alphaChars / nonSpace.length : 0;
+  const words = cleanedText.match(/[\p{L}]{2,}/gu) ?? [];
+  const meaningfulWords = words.length;
+
+  // Reject low-confidence garbled output unless there is substantial clean text
+  const passesConfidence = confidence >= 45 || (confidence >= 30 && meaningfulWords >= 12);
+  const isReadable =
+    passesConfidence &&
+    meaningfulWords >= 2 &&
+    alphaRatio >= 0.6 &&
+    cleanedText.length >= 8;
+
+  return {
+    cleanedText,
+    isReadable,
+    meaningfulWords,
+    alphaRatio: Number(alphaRatio.toFixed(2)),
+  };
+}
+
+/**
+ * Builds a clean, grounded prompt combining verified on-device OCR text with the
+ * user's question so text-only offline models (like Gemma-3-1B-IT) stick strictly
+ * to the extracted text instead of inventing unrelated details.
  */
 export function buildOcrAugmentedPrompt(
   ocrText: string,
@@ -23,13 +85,13 @@ export function buildOcrAugmentedPrompt(
     return (
       `பயனர் ஒரு படத்தை இணைத்துள்ளார். சாதனத்திலேயே OCR மூலம் அந்தப் படத்திலிருந்து படிக்கப்பட்ட உரை:\n"""\n${clipped}\n"""\n\n` +
       `கேள்வி: ${question}\n` +
-      `மேலுள்ள உரையின் அடிப்படையில் எளிய தமிழில் தெளிவாகப் பதிலளிக்கவும்.`
+      `மேலுள்ள உரையில் உள்ள தகவலை மட்டுமே கொண்டு எளிய தமிழில் தெளிவாகப் பதிலளிக்கவும். இல்லாத தகவலை ஊகிக்க வேண்டாம்.`
     );
   }
   return (
     `The user attached an image. On-device OCR extracted this text from the image:\n"""\n${clipped}\n"""\n\n` +
     `User question: ${question}\n` +
-    `Answer clearly and concisely based on the text extracted from the image.`
+    `Answer clearly using ONLY the text shown above. Do not invent visual details that are not in the extracted text.`
   );
 }
 
@@ -62,7 +124,11 @@ async function preprocessImageForOcr(dataUrl: string, maxDim = 1600): Promise<st
       ctx.fillStyle = "#FFFFFF";
       ctx.fillRect(0, 0, cw, ch);
       ctx.drawImage(img, 0, 0, cw, ch);
-      resolve(canvas.toDataURL("image/png"));
+      try {
+        resolve(canvas.toDataURL("image/png"));
+      } catch {
+        resolve(dataUrl);
+      }
     };
     img.onerror = () => resolve(dataUrl);
     img.src = dataUrl;
@@ -132,12 +198,18 @@ export async function extractTextFromImage(
 
   try {
     const { data } = await worker.recognize(preparedUrl);
-    const cleaned = (data.text ?? "").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    const rawText = (data.text ?? "").trim();
+    const confidence = typeof data.confidence === "number" ? Math.round(data.confidence) : 0;
+    const quality = evaluateOcrQuality(rawText, confidence);
     return {
-      text: cleaned,
-      confidence: typeof data.confidence === "number" ? Math.round(data.confidence) : 0,
+      text: quality.cleanedText,
+      rawText,
+      confidence,
       durationMs: Math.round(performance.now() - started),
       langUsed: ocrLang,
+      isReadable: quality.isReadable,
+      meaningfulWords: quality.meaningfulWords,
+      alphaRatio: quality.alphaRatio,
     };
   } catch (err) {
     try {

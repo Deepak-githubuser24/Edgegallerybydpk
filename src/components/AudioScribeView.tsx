@@ -1,6 +1,7 @@
 import { Check, Copy, Loader2, Mic, Square, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { InferenceMetrics } from "../types/gallery";
+import { isCapacitorNativeApp, safeParseJsonResponse } from "../utils/apiClient";
 import { formatDurationMs } from "../utils/galleryLogic";
 
 interface AudioScribeViewProps {
@@ -27,16 +28,44 @@ export function AudioScribeView({ showMetrics }: AudioScribeViewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const recordingStartedAtRef = useRef<number>(0);
   const chunksRef = useRef<Blob[]>([]);
   const rafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const timerRef = useRef<number | null>(null);
 
+  const replaceAudioUrl = (nextUrl: string | null) => {
+    if (audioUrlRef.current && audioUrlRef.current !== nextUrl) {
+      URL.revokeObjectURL(audioUrlRef.current);
+    }
+    audioUrlRef.current = nextUrl;
+    setAudioUrl(nextUrl);
+  };
+
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       if (timerRef.current) window.clearInterval(timerRef.current);
-      void audioCtxRef.current?.close();
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        try {
+          recorderRef.current.onstop = null;
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+        audioUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -65,9 +94,11 @@ export function AudioScribeView({ showMetrics }: AudioScribeViewProps) {
     setMetrics(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
       const recorder = new MediaRecorder(stream);
       recorderRef.current = recorder;
       chunksRef.current = [];
+      recordingStartedAtRef.current = Date.now();
 
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
@@ -75,15 +106,29 @@ export function AudioScribeView({ showMetrics }: AudioScribeViewProps) {
 
       recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
-        if (rafRef.current) cancelAnimationFrame(rafRef.current);
-        if (timerRef.current) window.clearInterval(timerRef.current);
-        void audioCtxRef.current?.close();
+        if (streamRef.current === stream) streamRef.current = null;
+        if (rafRef.current) {
+          cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+        if (timerRef.current) {
+          window.clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        if (audioCtxRef.current) {
+          void audioCtxRef.current.close().catch(() => {});
+          audioCtxRef.current = null;
+        }
 
+        const durationSec = Math.max(
+          1,
+          Math.round((Date.now() - recordingStartedAtRef.current) / 1000),
+        );
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
         const url = URL.createObjectURL(blob);
-        setAudioUrl(url);
+        replaceAudioUrl(url);
         setAudioMime(blob.type || "audio/webm");
-        setFileName(`Recording (${elapsedSec}s)`);
+        setFileName(`Recording (${durationSec}s)`);
 
         const reader = new FileReader();
         reader.onload = () => {
@@ -143,7 +188,7 @@ export function AudioScribeView({ showMetrics }: AudioScribeViewProps) {
     setError(null);
     setFileName(file.name);
     setAudioMime(file.type || "audio/mp3");
-    setAudioUrl(URL.createObjectURL(file));
+    replaceAudioUrl(URL.createObjectURL(file));
 
     const reader = new FileReader();
     reader.onload = () => {
@@ -152,10 +197,19 @@ export function AudioScribeView({ showMetrics }: AudioScribeViewProps) {
       }
     };
     reader.readAsDataURL(file);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
   };
 
   const handleTranscribe = async () => {
     if (!audioBase64 || loading) return;
+    if (isCapacitorNativeApp() || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      setError(
+        "Audio Scribe transcription requires the online server and isn't available offline inside the APK. For offline voice-to-text, enable TinyASR inside AI Chat Settings.",
+      );
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -169,11 +223,11 @@ export function AudioScribeView({ showMetrics }: AudioScribeViewProps) {
           targetLanguage,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeParseJsonResponse<{
         text?: string;
         metrics?: InferenceMetrics;
         error?: string;
-      };
+      }>(res, "Online transcription server is unavailable right now.");
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       setTranscript(data.text ?? "");
       setMetrics(data.metrics ?? null);

@@ -2,6 +2,7 @@ import { Check, Copy, Loader2, Play, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { PROMPT_LAB_PRESETS } from "../data/catalog";
 import type { InferenceMetrics, PromptLabRun, ThinkingLevel } from "../types/gallery";
+import { isCapacitorNativeApp, safeParseJsonResponse } from "../utils/apiClient";
 import {
   formatDurationMs,
   formatJsonPretty,
@@ -66,6 +67,12 @@ export function PromptLabView({
 
   const handleRun = async () => {
     if (!prompt.trim() || loading) return;
+    if (isCapacitorNativeApp() || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      setError(
+        "Prompt Lab requires the online server and isn't available offline inside the APK. Use AI Chat with your downloaded offline model instead.",
+      );
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -81,12 +88,12 @@ export function PromptLabView({
           jsonSchema: jsonMode ? jsonSchema : undefined,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeParseJsonResponse<{
         text?: string;
         thought?: string;
         metrics?: InferenceMetrics;
         error?: string;
-      };
+      }>(res, "Online Prompt Lab server is unavailable right now.");
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       const finalOut = jsonMode ? formatJsonPretty(data.text ?? "") : data.text ?? "";
       setOutput(finalOut);

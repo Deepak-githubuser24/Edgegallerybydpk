@@ -21,6 +21,7 @@ import { MODEL_ALLOWLIST } from "../data/catalog";
 import { useOfflineModels } from "../hooks/useOfflineModels";
 import { runOfflineModelBenchmark } from "../services/webllmRuntime";
 import type { Accelerator, BenchmarkResult, EdgeModelSpec, TaskId } from "../types/gallery";
+import { isCapacitorNativeApp, safeParseJsonResponse } from "../utils/apiClient";
 import { formatDurationMs } from "../utils/galleryLogic";
 import { filterModelsByMode, type ModelFilterTab } from "../utils/offlineModels";
 
@@ -97,12 +98,19 @@ export function ModelManagerView({
         setBenchResult(result);
         return;
       }
+      if (isCapacitorNativeApp() || (typeof navigator !== "undefined" && !navigator.onLine)) {
+        throw new Error(
+          "Cloud benchmarking requires the online server. Download this model first to benchmark it on-device.",
+        );
+      }
       const res = await fetch("/api/benchmark", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ runtimeModelId: model.runtimeModelId }),
       });
-      const data = (await res.json()) as Omit<BenchmarkResult, "testedAt"> & { error?: string };
+      const data = await safeParseJsonResponse<
+        Omit<BenchmarkResult, "testedAt"> & { error?: string }
+      >(res, "Online benchmark server is unavailable right now.");
       if (!res.ok) throw new Error(data.error || "Benchmark request failed.");
       setBenchResult({ ...data, testedAt: Date.now() });
     } catch (err) {

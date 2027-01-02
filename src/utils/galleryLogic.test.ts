@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildOcrAugmentedPrompt } from "../services/offlineOcr";
+import {
+  buildOcrAugmentedPrompt,
+  cleanOcrText,
+  evaluateOcrQuality,
+} from "../services/offlineOcr";
 import {
   __testDispatchAndroidTtsDone,
   hasAndroidNativeTts,
@@ -42,7 +46,7 @@ import {
   trimHistoryByTokenBudget,
   trimRecentHistory,
 } from "./offlineModels";
-import { safeParseJsonResponse } from "./apiClient";
+import { safeEvaluateArithmetic, safeParseJsonResponse, sanitizeExternalUrl } from "./apiClient";
 import { dispatchBackNavigation, getBackHandlerCount, registerBackHandler } from "./backNavigation";
 import {
   buildPiperInferenceParams,
@@ -558,4 +562,49 @@ test("buildOcrAugmentedPrompt formats English/Tamil image prompts and Android TT
   assert.equal(hasAndroidNativeTts(), false);
   assert.doesNotThrow(() => stopAndroidNativeTts());
   assert.equal(__testDispatchAndroidTtsDone("nonexistent", true), false);
+
+  // OCR quality gate rejects garbled low-confidence noise from stylized graphics/photos
+  const garbled = evaluateOcrQuality("e ~ = | _ [ ] oe \n --- ~~ *", 22);
+  assert.equal(garbled.isReadable, false);
+
+  const shortNoise = evaluateOcrQuality("ab | ~ c", 70);
+  assert.equal(shortNoise.isReadable, false);
+
+  // OCR quality gate accepts clean English screenshot text and Tamil textbook text
+  const cleanEn = evaluateOcrQuality(
+    "Started by you.\nAccelerated with Google.\n~~~ ===",
+    84,
+  );
+  assert.equal(cleanEn.isReadable, true);
+  assert.equal(cleanOcrText("Started by you.\n--- ===\nAccelerated"), "Started by you.\nAccelerated");
+
+  const cleanTa = evaluateOcrQuality("பொருளின் நிலைகள்\nதிடம் திரவம் வாயு", 72);
+  assert.equal(cleanTa.isReadable, true);
+});
+
+test("sanitizeExternalUrl allows only http/https URLs and safeEvaluateArithmetic evaluates safely", () => {
+  assert.equal(sanitizeExternalUrl("https://example.com/path?a=1"), "https://example.com/path?a=1");
+  assert.equal(sanitizeExternalUrl("http://example.org"), "http://example.org/");
+  assert.equal(sanitizeExternalUrl("  https://en.wikipedia.org/wiki/Tamil  "), "https://en.wikipedia.org/wiki/Tamil");
+  assert.equal(sanitizeExternalUrl("javascript:alert(1)"), null);
+  assert.equal(sanitizeExternalUrl("data:text/html,<script>alert(1)</script>"), null);
+  assert.equal(sanitizeExternalUrl("ftp://example.com/file"), null);
+  assert.equal(sanitizeExternalUrl("not a url"), null);
+  assert.equal(sanitizeExternalUrl(""), null);
+
+  assert.equal(safeEvaluateArithmetic("2 + 3 * 4"), 14);
+  assert.equal(safeEvaluateArithmetic("(2 + 3) * 4"), 20);
+  assert.equal(safeEvaluateArithmetic("-5 + +2"), -3);
+  assert.equal(safeEvaluateArithmetic("10 / 4"), 2.5);
+  assert.equal(safeEvaluateArithmetic("10 % 3"), 1);
+  assert.equal(safeEvaluateArithmetic("2 ^ 3 ^ 2"), 512);
+  assert.equal(safeEvaluateArithmetic("1.5 * (4 - 2.5)"), 2.25);
+
+  assert.throws(() => safeEvaluateArithmetic("10 / 0"));
+  assert.throws(() => safeEvaluateArithmetic("10 % 0"));
+  assert.throws(() => safeEvaluateArithmetic("9 ^ 9 ^ 9"));
+  assert.throws(() => safeEvaluateArithmetic("2 + process.exit(1)"));
+  assert.throws(() => safeEvaluateArithmetic("(2 + 3"));
+  assert.throws(() => safeEvaluateArithmetic("2 + 3 trailing"));
+  assert.throws(() => safeEvaluateArithmetic(""));
 });

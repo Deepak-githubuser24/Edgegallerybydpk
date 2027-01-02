@@ -336,6 +336,14 @@ export function AiChatView({
     return () => {
       voiceChatActiveRef.current = false;
       clearVoiceTimers();
+      abortRef.current?.abort();
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
       audioRef.current?.pause();
       recognitionRef.current?.stop();
       void tinyAsrSessionRef.current?.stop();
@@ -517,7 +525,7 @@ export function AiChatView({
     const el = scrollContainerRef.current;
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setShowScrollBtn(distance > 140);
+    setShowScrollBtn(distance > 240);
   };
 
   const handleNewChat = () => {
@@ -1605,11 +1613,15 @@ export function AiChatView({
       }
     }
 
-    if (isBrowserOffline) {
+    if (isBrowserOffline || isCapacitorNativeApp()) {
       setAsrError(
-        isTamil
-          ? "Offline speech recognition is unavailable in this browser. Connect online or type in Tamil."
-          : "Offline speech recognition is unavailable in this browser.",
+        isCapacitorNativeApp()
+          ? isTamil
+            ? "Offline app-ல் online speech API இல்லை. Settings-ல் TinyASR pack download செய்யவும் அல்லது தமிழில் தட்டச்சு செய்யவும்."
+            : "Online transcription isn't available inside the standalone APK. Download the offline TinyASR pack in Settings or use Android voice typing."
+          : isTamil
+            ? "Offline speech recognition is unavailable in this browser. Connect online or type in Tamil."
+            : "Offline speech recognition is unavailable in this browser.",
       );
       return;
     }
@@ -1642,7 +1654,10 @@ export function AiChatView({
                 task: "transcribe",
               }),
             });
-            const data = (await res.json()) as { text?: string; error?: string };
+            const data = await safeParseJsonResponse<{ text?: string; error?: string }>(
+              res,
+              "Online transcription server is unavailable right now.",
+            );
             if (!res.ok) throw new Error(data.error || "ASR failed");
             if (data.text) {
               setInput((prev) => (prev ? `${prev} ${data.text}` : data.text ?? ""));
@@ -1671,6 +1686,9 @@ export function AiChatView({
       }
     };
     reader.readAsDataURL(file);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
   };
 
   const handleContinueMessage = async (assistantMsgId: string) => {
@@ -1873,7 +1891,7 @@ export function AiChatView({
           activeLanguage,
           (status) => setOfflineStatus(status),
         );
-        if (!ocrResult.text || ocrResult.text.trim().length < 3) {
+        if (!ocrResult.isReadable) {
           updateThread(targetThreadId, (t) => ({
             ...t,
             messages: t.messages.map((m) =>
@@ -1881,7 +1899,7 @@ export function AiChatView({
                 ? {
                     ...m,
                     error:
-                      "On-device OCR did not find readable text in this image. Try a clearer screenshot/photo with visible text, or use the web version with a vision model for scene/object photos.",
+                      "I couldn't read clear text from this image in offline mode. Offline OCR works best on clear screenshots, documents, and textbook pages — not stylized graphics or photos. For full visual image understanding, please use the online web app with a vision model.",
                   }
                 : m,
             ),
@@ -1958,13 +1976,16 @@ export function AiChatView({
     // Route offline WebGPU/CPU models locally (works completely offline once cached)
     if (activeThread.offlineModelId) {
       if (ocrReadMeta) {
+        const preview = ocrReadMeta.text.slice(0, 600);
+        const metaLang = ocrReadMeta.lang;
+        const hasMore = ocrReadMeta.text.length > 600;
         updateThread(targetThreadId, (t) => ({
           ...t,
           messages: t.messages.map((m) =>
             m.id === assistantId
               ? {
                   ...m,
-                  thought: `Read ${ocrReadMeta.chars} characters from the image using on-device OCR (${ocrReadMeta.lang}).`,
+                  thought: `Text read on-device via OCR (${metaLang}):\n\n${preview}${hasMore ? "…" : ""}`,
                 }
               : m,
           ),
@@ -2103,8 +2124,8 @@ export function AiChatView({
       return;
     }
 
-    // Give a clear actionable error when attempting to call a cloud model while offline
-    if (isBrowserOffline) {
+    // Give a clear actionable error when attempting to call a cloud model while offline or in the standalone APK
+    if (isBrowserOffline || isCapacitorNativeApp()) {
       updateThread(targetThreadId, (t) => ({
         ...t,
         messages: t.messages.map((m) =>
@@ -2112,8 +2133,8 @@ export function AiChatView({
             ? {
                 ...m,
                 error: firstCachedOfflineSpec
-                  ? `${selectedModelSpec.displayName} is a cloud model and requires internet. Switch to ${firstCachedOfflineSpec.displayName} (Ready offline) using the banner below.`
-                  : `${selectedModelSpec.displayName} is a cloud model and requires internet. Download an offline WebGPU model in Model Manager first.`,
+                  ? `${selectedModelSpec.displayName} is a cloud model and requires the web server. Switch to ${firstCachedOfflineSpec.displayName} (Ready offline).`
+                  : `${selectedModelSpec.displayName} is a cloud model and requires the web server. Download an offline model in Model Manager to chat inside this app.`,
               }
             : m,
         ),
@@ -2136,7 +2157,10 @@ export function AiChatView({
       });
 
       if (!response.ok || !response.body) {
-        const errData = (await response.json().catch(() => ({}))) as { error?: string };
+        const errData = await safeParseJsonResponse<{ error?: string }>(
+          response,
+          `Cloud chat server returned an unexpected response (${response.status}).`,
+        ).catch(() => ({ error: undefined }));
         throw new Error(errData.error || `Request failed (${response.status})`);
       }
 
@@ -2238,6 +2262,7 @@ export function AiChatView({
 
   if (!activeThread) return null;
 
+  const latestAssistantMsg = assistantMessages[assistantMessages.length - 1];
   const estInputTokens = Math.max(
     1,
     Math.round(
@@ -2246,10 +2271,13 @@ export function AiChatView({
         .reduce((s, m) => s + m.text.length, 0) || 0) / 4,
     ),
   );
-  const estOutputTokens = lastAssistantMetrics?.approxTokens ?? 0;
+  const estOutputTokens =
+    streaming && latestAssistantMsg && !latestAssistantMsg.metrics
+      ? approxTokenCount(latestAssistantMsg.text)
+      : (lastAssistantMetrics?.approxTokens ?? 0);
 
   return (
-    <div className="relative flex h-full min-h-[520px] flex-col bg-white dark:bg-[#0D1117]">
+    <div className="relative flex h-full min-h-0 flex-col bg-white dark:bg-[#0D1117]">
       {/* Authentic Google AI Edge Gallery AI Chat Sub-Header */}
       <div className="shrink-0 border-b border-[#ECEEF2] bg-white px-3 py-2.5 sm:px-5 dark:border-[#222834] dark:bg-[#141922]">
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-2">
@@ -2446,7 +2474,12 @@ export function AiChatView({
             <button
               type="button"
               onClick={() => {
+                ttsRunIdRef.current++;
                 audioRef.current?.pause();
+                stopAndroidNativeTts();
+                if (typeof window !== "undefined" && "speechSynthesis" in window) {
+                  window.speechSynthesis.cancel();
+                }
                 setTtsPlaying(false);
                 setTtsVisible(false);
               }}
@@ -2676,25 +2709,23 @@ export function AiChatView({
           </div>
         )}
 
-        {showScrollBtn && (
-          <div className="pointer-events-none sticky bottom-3 flex justify-end pr-1">
-            <button
-              type="button"
-              onClick={scrollToBottom}
-              aria-label="Scroll to latest message"
-              className="pointer-events-auto inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#93C5FD]/60 bg-[#C7DFFB]/95 text-[#1A5FB4] shadow-md backdrop-blur hover:bg-[#B2D2FA] dark:border-[#2F4F75] dark:bg-[#1E334D]/95 dark:text-[#86B7FE]"
-            >
-              <ArrowDown className="h-4 w-4" />
-            </button>
-          </div>
-        )}
       </div>
 
-      {/* Pinned Telemetry Strip + Floating Composer (exact match to Screenshot 1) */}
-      <div className="shrink-0 bg-white px-3 pt-2 pb-3 sm:px-5 dark:bg-[#0D1117]">
+      {/* Pinned Telemetry Strip + Floating Composer */}
+      <div className="relative shrink-0 bg-white px-3 pt-2 pb-3 sm:px-5 dark:bg-[#0D1117]">
+        {showScrollBtn && (
+          <button
+            type="button"
+            onClick={scrollToBottom}
+            aria-label="Scroll to latest message"
+            className="absolute -top-11 right-3 z-10 inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#93C5FD]/60 bg-[#C7DFFB]/95 text-[#1A5FB4] shadow-md backdrop-blur hover:bg-[#B2D2FA] dark:border-[#2F4F75] dark:bg-[#1E334D]/95 dark:text-[#86B7FE]"
+          >
+            <ArrowDown className="h-4 w-4" />
+          </button>
+        )}
         <div className="mx-auto max-w-3xl space-y-2.5">
           {showMetrics && (
-            <div className="space-y-1.5 px-1">
+            <div className="space-y-1.5 px-1 [@media(max-height:520px)]:hidden">
               <div className="grid grid-cols-3 gap-2 text-[11px] tabular-nums">
                 <div>
                   <div className="text-[#6B7280] dark:text-[#8B949E]">Speed</div>

@@ -131,17 +131,27 @@ export function VoiceStudyOrbModal({
   const [manualDraft, setManualDraft] = useState("");
 
   const mountedRef = useRef(true);
+  const listenDelayTimerRef = useRef<number | null>(null);
   const speechLang = getSpeechLanguageForTutor(language);
+
+  const clearListenDelayTimer = useCallback(() => {
+    if (listenDelayTimerRef.current !== null) {
+      window.clearTimeout(listenDelayTimerRef.current);
+      listenDelayTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearListenDelayTimer();
     };
-  }, []);
+  }, [clearListenDelayTimer]);
 
   // Reset indices whenever modal opens or mode/chapter switches
   useEffect(() => {
+    clearListenDelayTimer();
     if (!open) {
       speech.stopAll();
       return;
@@ -155,7 +165,7 @@ export function VoiceStudyOrbModal({
     setSessionDone(false);
     setStatusNote("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, mode, chapter.id]);
+  }, [open, mode, chapter.id, clearListenDelayTimer]);
 
   const currentConcept = concepts[lessonIndex] ?? concepts[0];
   const currentCard = flashcards[cardIndex] ?? flashcards[0];
@@ -163,16 +173,18 @@ export function VoiceStudyOrbModal({
 
   const speakAndThenListen = useCallback(
     async (text: string, shouldListen: boolean) => {
+      clearListenDelayTimer();
       if (!mountedRef.current || !open) return;
       await speech.speak(text, speechLang);
       if (!mountedRef.current || !open || !shouldListen || !handsFree) return;
-      window.setTimeout(() => {
+      listenDelayTimerRef.current = window.setTimeout(() => {
+        listenDelayTimerRef.current = null;
         if (!mountedRef.current || !open) return;
         startListeningRef.current();
       }, 250);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [handsFree, open, speechLang],
+    [clearListenDelayTimer, handsFree, open, speechLang],
   );
 
   const handleLessonTranscript = useCallback(

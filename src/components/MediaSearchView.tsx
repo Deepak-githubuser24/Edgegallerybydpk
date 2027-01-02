@@ -2,6 +2,7 @@ import { ArrowLeft, Image as ImageIcon, Loader2, Plus, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { SAMPLE_MEDIA_ITEMS } from "../data/catalog";
 import type { SampleMediaItem } from "../types/gallery";
+import { isCapacitorNativeApp, safeParseJsonResponse } from "../utils/apiClient";
 
 interface MediaSearchViewProps {
   showMetrics: boolean;
@@ -28,6 +29,12 @@ export function MediaSearchView({ onBack }: MediaSearchViewProps) {
     const q = (override ?? query).trim();
     if (!q || loading) return;
     if (override !== undefined) setQuery(override);
+    if (isCapacitorNativeApp() || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      setError(
+        "Semantic Media Search requires the online embedding server and isn't available offline inside the APK.",
+      );
+      return;
+    }
     setLoading(true);
     setError(null);
 
@@ -37,10 +44,10 @@ export function MediaSearchView({ onBack }: MediaSearchViewProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query: q }),
       });
-      const data = (await res.json()) as {
+      const data = await safeParseJsonResponse<{
         results?: Array<{ id: string; score: number }>;
         error?: string;
-      };
+      }>(res, "Online media search server is unavailable right now.");
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       const nextScores: Record<string, number> = {};
       const nextOrder: string[] = [];
@@ -75,6 +82,9 @@ export function MediaSearchView({ onBack }: MediaSearchViewProps) {
       }
     };
     reader.readAsDataURL(file);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
   };
 
   const orderedItems = [
@@ -85,7 +95,7 @@ export function MediaSearchView({ onBack }: MediaSearchViewProps) {
   ];
 
   return (
-    <div className="relative flex h-[calc(100vh-4rem)] min-h-[540px] flex-col bg-white dark:bg-[#0D1117]">
+    <div className="relative flex h-full min-h-0 flex-col bg-white dark:bg-[#0D1117]">
       {/* Authentic coral header matching Screenshot 2 */}
       <div className="shrink-0 border-b border-[#ECEEF2] px-3 py-3 sm:px-6 dark:border-[#222834] dark:bg-[#141922]">
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-3">

@@ -208,11 +208,20 @@ async function ensureWorkerReady(): Promise<Worker> {
           reject(new Error(msg.text || "TinyASR failed to initialize."));
         }
       };
-      w.addEventListener("message", onInitMessage);
-      w.addEventListener("error", (ev) => {
+      const onInitError = (ev: ErrorEvent) => {
+        w.removeEventListener("message", onInitMessage);
+        w.removeEventListener("error", onInitError);
         reject(new Error(ev.message || "TinyASR worker crashed during startup."));
-      });
+      };
+      w.addEventListener("message", onInitMessage);
+      w.addEventListener("error", onInitError);
       w.postMessage({ type: "init", wasm, vad }, [wasm, vad]);
+    });
+
+    w.addEventListener("error", (ev: ErrorEvent) => {
+      const err = new Error(ev.message || "TinyASR worker encountered a runtime error.");
+      rejectAllWaiters(err);
+      activeErrorHandler?.(err);
     });
 
     w.addEventListener("message", (ev: MessageEvent) => {
@@ -286,7 +295,9 @@ async function openMic16kHz(onChunk: (samples: Float32Array) => void): Promise<{
   });
   const ctx = new AudioContext();
   let workletUrl: string | null = null;
+  let workletNode: AudioWorkletNode | null = null;
   let processor: ScriptProcessorNode | null = null;
+  let silentGain: GainNode | null = null;
   const source = ctx.createMediaStreamSource(stream);
 
   const cleanup = () => {
@@ -296,7 +307,21 @@ async function openMic16kHz(onChunk: (samples: Float32Array) => void): Promise<{
       // ignore
     }
     try {
+      if (workletNode) {
+        workletNode.port.onmessage = null;
+        workletNode.disconnect();
+        workletNode = null;
+      }
+    } catch {
+      // ignore
+    }
+    try {
       processor?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      silentGain?.disconnect();
     } catch {
       // ignore
     }
@@ -355,6 +380,7 @@ async function openMic16kHz(onChunk: (samples: Float32Array) => void): Promise<{
       workletUrl = URL.createObjectURL(new Blob([procCode], { type: "text/javascript" }));
       await ctx.audioWorklet.addModule(workletUrl);
       const node = new AudioWorkletNode(ctx, "tinyasr-resampler");
+      workletNode = node;
       node.port.onmessage = (ev: MessageEvent<Float32Array>) => onChunk(ev.data);
       source.connect(node);
     } else {
@@ -362,6 +388,7 @@ async function openMic16kHz(onChunk: (samples: Float32Array) => void): Promise<{
     }
   } catch {
     // Fallback for older mobile WebViews: ScriptProcessorNode linear resampling to 16 kHz.
+    // Route through a zero-gain node so raw mic audio never plays back out the speakers.
     const ratio = ctx.sampleRate / 16000;
     let t = 0;
     let out: number[] = [];
@@ -381,8 +408,11 @@ async function openMic16kHz(onChunk: (samples: Float32Array) => void): Promise<{
         out = [];
       }
     };
+    silentGain = ctx.createGain();
+    silentGain.gain.value = 0;
     source.connect(processor);
-    processor.connect(ctx.destination);
+    processor.connect(silentGain);
+    silentGain.connect(ctx.destination);
   }
 
   if (ctx.state === "suspended") {

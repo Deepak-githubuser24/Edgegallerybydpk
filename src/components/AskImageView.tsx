@@ -1,5 +1,5 @@
 import { Camera, Loader2, Send, Upload, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SAMPLE_MEDIA_ITEMS } from "../data/catalog";
 import type { InferenceMetrics, ThinkingLevel } from "../types/gallery";
 import { isCapacitorNativeApp, safeParseJsonResponse } from "../utils/apiClient";
@@ -49,6 +49,13 @@ export function AskImageView({
     setCameraOpen(false);
   };
 
+  useEffect(() => {
+    return () => {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    };
+  }, []);
+
   const openCamera = async () => {
     setCameraError(null);
     try {
@@ -90,6 +97,9 @@ export function AskImageView({
       }
     };
     reader.readAsDataURL(file);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
   };
 
   const handleAsk = async (promptOverride?: string) => {
@@ -105,9 +115,9 @@ export function AskImageView({
           throw new Error("Select or upload an image first.");
         }
         const ocr = await extractTextFromImage(targetSrc, "en");
-        if (!ocr.text || ocr.text.length < 3) {
+        if (!ocr.isReadable) {
           throw new Error(
-            "On-device OCR found no readable text in this image. Try a clearer document/screenshot, or use the web app with a vision model for scene photos.",
+            "I couldn't read clear text from this image in offline mode. Offline OCR works best on clear documents, notes, and screenshots — not stylized graphics or photos. For full visual image understanding, please use the online web app.",
           );
         }
         setAnswers((prev) => [

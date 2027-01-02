@@ -52,7 +52,9 @@ jobs:
           perms = [
               '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
               '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+              '<uses-permission android:name="android.permission.CAMERA" />',
               '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
+              '<uses-feature android:name="android.hardware.camera" android:required="false" />',
           ]
           missing = [p for p in perms if p.split('android:name="')[1].split('"')[0] not in manifest]
           if missing:
@@ -62,10 +64,10 @@ jobs:
                   manifest_path.write_text(manifest, encoding="utf-8")
                   print("Patched AndroidManifest.xml with:", missing)
           else:
-              print("AndroidManifest.xml already contains audio permissions")
+              print("AndroidManifest.xml already contains audio and camera permissions")
 
-          # Keep adjustResize so API <=34 natively shrinks above Gboard without covering the composer
-          # (paired with setDecorFitsSystemWindows(true) on API <35 and IME insets only on API >=35).
+          # Keep adjustResize and let Capacitor 9's native SystemBars plugin handle insets
+          # (no custom setDecorFitsSystemWindows or Type.ime() padding overrides).
           if "android:windowSoftInputMode=" in manifest:
               manifest = re.sub(
                   r'android:windowSoftInputMode="[^"]*"',
@@ -110,10 +112,7 @@ jobs:
           import androidx.activity.OnBackPressedCallback;
           import androidx.core.app.ActivityCompat;
           import androidx.core.content.ContextCompat;
-          import androidx.core.graphics.Insets;
-          import androidx.core.view.ViewCompat;
           import androidx.core.view.WindowCompat;
-          import androidx.core.view.WindowInsetsCompat;
           import androidx.core.view.WindowInsetsControllerCompat;
           import com.getcapacitor.BridgeActivity;
           import com.getcapacitor.BridgeWebChromeClient;
@@ -123,7 +122,9 @@ jobs:
 
           public class MainActivity extends BridgeActivity {{
               private static final int REQUEST_RECORD_AUDIO = 1001;
-              private PermissionRequest pendingWebAudioRequest = null;
+              private static final int REQUEST_CAMERA = 1002;
+              private static final int REQUEST_WEB_MEDIA = 1003;
+              private PermissionRequest pendingWebPermissionRequest = null;
               private TextToSpeech androidTts = null;
               private volatile boolean androidTtsReady = false;
 
@@ -267,29 +268,10 @@ jobs:
                       content.setBackgroundColor(barBg);
                   }}
 
-                  if (Build.VERSION.SDK_INT >= 35) {{
-                      // Android 15+ enforces edge-to-edge and delivers exact IME insets without resizing.
-                      WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-                      if (content != null) {{
-                          ViewCompat.setOnApplyWindowInsetsListener(content, (view, windowInsets) -> {{
-                              Insets bars = windowInsets.getInsets(
-                                      WindowInsetsCompat.Type.systemBars()
-                                              | WindowInsetsCompat.Type.displayCutout()
-                                              | WindowInsetsCompat.Type.ime()
-                              );
-                              view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                              return WindowInsetsCompat.CONSUMED;
-                          }});
-                          ViewCompat.requestApplyInsets(content);
-                      }}
-                  }} else {{
-                      // Android 14 and below: let the OS handle status bar, nav bar, and Gboard adjustResize
-                      // natively (prevents BOTH double black gap AND keyboard covering the prompt box).
-                      WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
-                      if (content != null) {{
-                          content.setPadding(0, 0, 0, 0);
-                      }}
-                  }}
+                  // Do NOT override WindowInsets / setDecorFitsSystemWindows here:
+                  // Capacitor 9's built-in SystemBars plugin + AndroidManifest adjustResize
+                  // already handle status bar, navigation bar, and Gboard resizing natively.
+                  // Adding custom Type.ime() padding caused 2x keyboard height (black gap).
 
                   // Initialize native Android TextToSpeech so voice replies work even when WebView
                   // speechSynthesis is silent/unimplemented on OEM Android builds.
@@ -324,36 +306,53 @@ jobs:
                           @Override
                           public void onPermissionRequest(final PermissionRequest request) {{
                               boolean wantsAudio = false;
+                              boolean wantsVideo = false;
                               for (String res : request.getResources()) {{
                                   if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {{
                                       wantsAudio = true;
-                                      break;
+                                  }} else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {{
+                                      wantsVideo = true;
                                   }}
                               }}
-                              if (!wantsAudio) {{
+                              if (!wantsAudio && !wantsVideo) {{
                                   super.onPermissionRequest(request);
                                   return;
                               }}
+                              final boolean reqAudio = wantsAudio;
+                              final boolean reqVideo = wantsVideo;
                               MainActivity.this.runOnUiThread(() -> {{
-                                  if (ContextCompat.checkSelfPermission(
+                                  List<String> missingPerms = new ArrayList<>();
+                                  if (reqAudio && ContextCompat.checkSelfPermission(
                                           MainActivity.this, Manifest.permission.RECORD_AUDIO)
-                                          == PackageManager.PERMISSION_GRANTED) {{
+                                          != PackageManager.PERMISSION_GRANTED) {{
+                                      missingPerms.add(Manifest.permission.RECORD_AUDIO);
+                                  }}
+                                  if (reqVideo && ContextCompat.checkSelfPermission(
+                                          MainActivity.this, Manifest.permission.CAMERA)
+                                          != PackageManager.PERMISSION_GRANTED) {{
+                                      missingPerms.add(Manifest.permission.CAMERA);
+                                  }}
+                                  if (missingPerms.isEmpty()) {{
                                       List<String> granted = new ArrayList<>();
-                                      for (String res : request.getResources()) {{
-                                          if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {{
-                                              granted.add(res);
-                                          }}
+                                      if (reqAudio) {{
+                                          granted.add(PermissionRequest.RESOURCE_AUDIO_CAPTURE);
+                                      }}
+                                      if (reqVideo) {{
+                                          granted.add(PermissionRequest.RESOURCE_VIDEO_CAPTURE);
                                       }}
                                       request.grant(granted.toArray(new String[0]));
                                   }} else {{
-                                      if (pendingWebAudioRequest != null) {{
-                                          pendingWebAudioRequest.deny();
+                                      if (pendingWebPermissionRequest != null) {{
+                                          pendingWebPermissionRequest.deny();
                                       }}
-                                      pendingWebAudioRequest = request;
+                                      pendingWebPermissionRequest = request;
+                                      int code = (reqAudio && reqVideo)
+                                              ? REQUEST_WEB_MEDIA
+                                              : (reqVideo ? REQUEST_CAMERA : REQUEST_RECORD_AUDIO);
                                       ActivityCompat.requestPermissions(
                                               MainActivity.this,
-                                              new String[]{{Manifest.permission.RECORD_AUDIO}},
-                                              REQUEST_RECORD_AUDIO
+                                              missingPerms.toArray(new String[0]),
+                                              code
                                       );
                                   }}
                               }});
@@ -373,6 +372,12 @@ jobs:
 
               @Override
               public void onDestroy() {{
+                  if (pendingWebPermissionRequest != null) {{
+                      try {{
+                          pendingWebPermissionRequest.deny();
+                      }} catch (Exception ignored) {{}}
+                      pendingWebPermissionRequest = null;
+                  }}
                   if (androidTts != null) {{
                       try {{
                           androidTts.stop();
@@ -388,14 +393,29 @@ jobs:
               public void onRequestPermissionsResult(
                       int requestCode, String[] permissions, int[] grantResults) {{
                   super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-                  if (requestCode == REQUEST_RECORD_AUDIO && pendingWebAudioRequest != null) {{
-                      final PermissionRequest req = pendingWebAudioRequest;
-                      pendingWebAudioRequest = null;
-                      boolean granted = grantResults.length > 0
-                              && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+                  if ((requestCode == REQUEST_RECORD_AUDIO
+                          || requestCode == REQUEST_CAMERA
+                          || requestCode == REQUEST_WEB_MEDIA)
+                          && pendingWebPermissionRequest != null) {{
+                      final PermissionRequest req = pendingWebPermissionRequest;
+                      pendingWebPermissionRequest = null;
+                      List<String> granted = new ArrayList<>();
+                      for (String res : req.getResources()) {{
+                          if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                                  && ContextCompat.checkSelfPermission(
+                                          this, Manifest.permission.RECORD_AUDIO)
+                                  == PackageManager.PERMISSION_GRANTED) {{
+                              granted.add(res);
+                          }} else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                                  && ContextCompat.checkSelfPermission(
+                                          this, Manifest.permission.CAMERA)
+                                  == PackageManager.PERMISSION_GRANTED) {{
+                              granted.add(res);
+                          }}
+                      }}
                       runOnUiThread(() -> {{
-                          if (granted) {{
-                              req.grant(new String[]{{PermissionRequest.RESOURCE_AUDIO_CAPTURE}});
+                          if (!granted.isEmpty()) {{
+                              req.grant(granted.toArray(new String[0]));
                           }} else {{
                               req.deny();
                           }}

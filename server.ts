@@ -1,9 +1,10 @@
 import "dotenv/config";
-import express, { type Request, type Response } from "express";
+import express, { type NextFunction, type Request, type Response } from "express";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
+import { safeEvaluateArithmetic } from "./src/utils/apiClient.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -233,17 +234,7 @@ function cosineSimilarity(a: number[], b: number[]): number {
 }
 
 function safeEvaluateMath(expression: string): number {
-  // Strict arithmetic sanitizer: allow only digits, decimal points, whitespace, parens, and + - * / ^ %
-  const cleaned = expression.replace(/\^/g, "**").trim();
-  if (!/^[0-9+\-*/().%\s]+$/.test(cleaned)) {
-    throw new Error("Only basic arithmetic expressions are supported.");
-  }
-  const fn = new Function(`"use strict"; return (${cleaned});`);
-  const value = fn();
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error("Expression did not evaluate to a finite number.");
-  }
-  return Math.round(value * 1_000_000) / 1_000_000;
+  return safeEvaluateArithmetic(expression);
 }
 
 const BUILTIN_WEATHER: Record<string, { tempC: number; condition: string; humidity: number; windKph: number }> = {
@@ -1244,6 +1235,29 @@ async function createApp() {
       const apiErr = formatApiError(err);
       res.status(apiErr.status).json({ error: apiErr.message });
     }
+  });
+
+  app.use("/api", (_req: Request, res: Response) => {
+    res.status(404).json({ error: "API endpoint not found." });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (
+      err instanceof SyntaxError &&
+      typeof err === "object" &&
+      err !== null &&
+      "status" in err &&
+      (err as { status?: number }).status === 400
+    ) {
+      res.status(400).json({ error: "Invalid JSON request body." });
+      return;
+    }
+    if (req.path.startsWith("/api/")) {
+      const apiErr = formatApiError(err);
+      res.status(apiErr.status).json({ error: apiErr.message });
+      return;
+    }
+    next(err);
   });
 
   if (isProduction) {

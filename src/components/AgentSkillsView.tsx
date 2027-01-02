@@ -3,6 +3,11 @@ import { useEffect, useState } from "react";
 import { DEFAULT_AGENT_SKILLS } from "../data/catalog";
 import type { AgentSkill, AgentTurn, InferenceMetrics } from "../types/gallery";
 import {
+  isCapacitorNativeApp,
+  safeParseJsonResponse,
+  sanitizeExternalUrl,
+} from "../utils/apiClient";
+import {
   formatDurationMs,
   loadStoredJson,
   saveStoredJson,
@@ -102,6 +107,24 @@ export function AgentSkillsView({
       }));
 
     const turnId = `ag-${Date.now()}`;
+    if (isCapacitorNativeApp() || (typeof navigator !== "undefined" && !navigator.onLine)) {
+      setTurns((prev) => [
+        {
+          id: turnId,
+          prompt: q,
+          text: "",
+          toolCalls: [],
+          citations: [],
+          error:
+            "Agent Skills tools require the online server and aren't available offline inside the APK. Use AI Chat or Study Mode offline instead.",
+          createdAt: Date.now(),
+        },
+        ...prev,
+      ]);
+      setLoading(false);
+      return;
+    }
+
     try {
       const res = await fetch("/api/agent", {
         method: "POST",
@@ -113,14 +136,14 @@ export function AgentSkillsView({
           model: defaultModel,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeParseJsonResponse<{
         text?: string;
         thought?: string;
         toolCalls?: AgentTurn["toolCalls"];
         citations?: AgentTurn["citations"];
         metrics?: InferenceMetrics;
         error?: string;
-      };
+      }>(res, "Online Agent Skills server is unavailable right now.");
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       setTurns((prev) => [
         {
@@ -386,20 +409,33 @@ export function AgentSkillsView({
                         Sources
                       </div>
                       <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                        {turn.citations.map((cit) => (
-                          <a
-                            key={cit.url}
-                            href={cit.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-medium text-[#1A73E8] hover:underline dark:text-[#7BB4FF]"
-                          >
-                            <span className="max-w-[260px] truncate">
-                              {cit.title || cit.url}
-                            </span>
-                            <ExternalLink className="h-3 w-3 shrink-0" />
-                          </a>
-                        ))}
+                        {turn.citations.map((cit) => {
+                          const safeHref = sanitizeExternalUrl(cit.url);
+                          if (!safeHref) {
+                            return (
+                              <span
+                                key={cit.url}
+                                className="max-w-[260px] truncate text-xs text-[#6B7280] dark:text-[#8B949E]"
+                              >
+                                {cit.title || cit.url}
+                              </span>
+                            );
+                          }
+                          return (
+                            <a
+                              key={safeHref}
+                              href={safeHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-[#1A73E8] hover:underline dark:text-[#7BB4FF]"
+                            >
+                              <span className="max-w-[260px] truncate">
+                                {cit.title || safeHref}
+                              </span>
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </a>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
